@@ -340,43 +340,39 @@ export function extendCurrent(state: FtState, seconds: number, now: number): boo
  * queue. Remaining estimate is used when present; overtime blocks get
  * `fallbackEstimateSec` so the task can genuinely be moved later.
  */
-export function deferCurrent(state: FtState, now: number, fallbackEstimateSec = 15 * 60): { done: TowerBlock | null; deferred: TowerBlock | null } {
-    const { done, current, planned } = splitTower(state.tower);
-    if (!current) return { done: null, deferred: null };
-    const elapsedSec = Math.max(0, currentElapsedSec(current, now));
-    let doneBlock: TowerBlock | null = null;
-    if (elapsedSec >= 1) {
-        doneBlock = {
-            ...current,
-            status: 'done',
-            actualSec: elapsedSec,
-            startedAt: current.runningSince ?? (now - elapsedSec * 1000),
-            endedAt: now,
-            doneSec: undefined,
-            elapsedSec: undefined,
-            runningSince: undefined,
-        };
-        done.push(doneBlock);
-    }
-    const remainingSec = current.plannedSec - elapsedSec;
-    const nextSec = remainingSec > 0.5
-        ? remainingSec
-        : Math.max(1, Math.round(Number.isFinite(fallbackEstimateSec) ? fallbackEstimateSec : 15 * 60));
-    const continuation: TowerBlock = {
+export interface PlannedExtraResult {
+    ended: TowerBlock;
+    next: TowerBlock;
+}
+
+/**
+ * End the running focus block now (locking elapsed time as a done segment) and
+ * create a fresh block for the same task with the user-supplied minutes at the
+ * TOP of the reserved queue (first planned block, ready to start next).
+ */
+export function planExtraBlock(state: FtState, now: number, minutes: number): PlannedExtraResult | null {
+    const current = state.tower.find((block) => block.status === 'current');
+    if (!current || current.kind !== 'focus') return null;
+    if (!Number.isFinite(minutes) || minutes < 1 || minutes > 1440) return null;
+    const mins = Math.round(minutes);
+    if (mins < 1) return null;
+    const ended = completeCurrent(state, now);
+    if (!ended) return null;
+    const { done, current: nextCurrent, planned } = splitTower(state.tower);
+    const next: TowerBlock = {
         id: uid('p'),
         title: current.title,
-        kind: current.kind,
-        quadrant: current.quadrant,
-        plannedSec: nextSec,
-        doneSec: Math.max(0, current.doneSec ?? 0) + (doneBlock?.actualSec ?? 0),
+        kind: 'focus',
+        quadrant: current.quadrant ?? 'q1',
+        plannedSec: mins * 60,
+        doneSec: 0,
         status: 'planned',
         ...(current.noteLink ? { noteLink: current.noteLink } : {}),
-        ...seriesProps(current),
     };
-    planned.push(continuation);
-    state.tower = joinTower(done, null, planned);
+    planned.unshift(next);
+    state.tower = joinTower(done, nextCurrent, planned);
     state.lastActiveAt = now;
-    return { done: doneBlock, deferred: continuation };
+    return { ended, next };
 }
 
 /** Finish the running block now; everything elapsed is locked in as done. */

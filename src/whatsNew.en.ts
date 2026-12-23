@@ -1,7 +1,7 @@
 /** English What's New entries for the current release. */
 export const WHATS_NEW_EN: string[] = [
-    'Fixed duplicate hover tooltips (one dark native tooltip + one white custom tooltip): controls with custom hints no longer carry aria-label (screen-reader names use hidden aria-labelledby spans), the automatic aria-label fill was removed, and child buttons inside blocks/pool cards no longer trigger the parent card tooltip. The Statistics view also uses a single native tooltip for bars and the close button.',
-    'Added a Settings toggle "Show estimated times on reserved blocks", off by default: when enabled, every not-yet-done reserved block on the tower shows its estimated start–end clock times beside its title (e.g. 14:00–14:25), updating live while the current block runs and staying readable on short compact blocks.',
-    'Clarified the overtime option previously called "Move to later": it is now "Pause, do later" with a tooltip explaining that elapsed time is banked as a done segment and the unfinished continuation is placed at the end of the reserved queue (overtime estimates using the default new-block minutes). Its toast message was updated to match.',
+    'Replaced the confusing overtime "Pause, do later" option with "Plan more time…": clicking it opens a dialog asking how many minutes you plan to spend next (empty input; you type the minutes). The current segment ends at the click moment and is saved as done, then a fresh block for the same task (same title, quadrant and linked note) with exactly your entered minutes is created at the top of the reserved queue, ready to start next. Cancel keeps the timer running. The old automatic end-of-queue continuation and default-duration estimate are removed.',
+    'Overtime breaks now show only Complete current and Give 5 more min; the same-task follow-up option is for focus blocks.',
+    'Marketplace lint fix: the accessibility helper now creates its hidden screen-reader label span with Obsidian\'s createSpan helper instead of document.createElement.',
     'Plugin id and name remain "faketime".',
 ];

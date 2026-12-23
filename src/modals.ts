@@ -1,7 +1,7 @@
-import { App, Modal, Setting } from 'obsidian';
+import { App, Modal, Notice, Setting } from 'obsidian';
 import type FakeTimePlugin from '../main';
 import { QUADRANTS, type Quadrant } from './types';
-import { tt, quadrantLabel } from './i18n';
+import { tt, ttf, quadrantLabel } from './i18n';
 
 export type AddBlockMode = 'add' | 'edit-pool' | 'edit-planned';
 
@@ -311,6 +311,92 @@ export class EditBreakModal extends Modal {
     }
 
     onClose(): void {
+        this.contentEl.empty();
+    }
+}
+
+/** End the overtime segment and create a same-task follow-up block with user-entered minutes. */
+export class PlanExtraTimeModal extends Modal {
+    private minutesInput: HTMLInputElement | null = null;
+    private errorEl!: HTMLElement;
+    private submitting = false;
+    private focusTimer: number | null = null;
+
+    constructor(
+        app: App,
+        private readonly plugin: FakeTimePlugin,
+        private readonly blockId: string,
+        private readonly requestedAt: number,
+    ) {
+        super(app);
+    }
+
+    onOpen(): void {
+        const { contentEl } = this;
+        contentEl.empty();
+        contentEl.addClass('faketime-modal');
+        const block = this.plugin.state.tower.find((item) => item.id === this.blockId);
+        const title = block ? (block.title === 'Untitled' ? tt('Untitled') : block.title) : '';
+        contentEl.createEl('h2', { text: ttf('Plan more time for "{title}"', { title }) });
+        contentEl.createDiv({
+            cls: 'faketime-modal-hint',
+            text: tt('This segment ends at the moment you clicked "Plan more time" and is saved as done. Enter the minutes you plan to spend next; a new block for the same task is created at the top of the reserved queue. Cancel keeps the timer running.'),
+        });
+        this.errorEl = contentEl.createDiv({ cls: 'faketime-modal-error', attr: { role: 'alert' } });
+        const submit = async (): Promise<void> => {
+            if (this.submitting) return;
+            const raw = (this.minutesInput?.value ?? '').trim();
+            const minutes = Math.round(Number(raw));
+            if (!raw || !Number.isFinite(minutes) || minutes < 1 || minutes > 1440) {
+                this.errorEl.setText(tt('Enter a valid number of minutes between 1 and 1440'));
+                this.minutesInput?.focus();
+                return;
+            }
+            this.submitting = true;
+            const result = await this.plugin.planExtraBlock(this.blockId, this.requestedAt, minutes);
+            this.submitting = false;
+            if (!result.ok) {
+                if (result.reason === 'invalid') {
+                    this.errorEl.setText(tt('Enter a valid number of minutes between 1 and 1440'));
+                    this.minutesInput?.focus();
+                    return;
+                }
+                new Notice(tt('The running task changed; nothing was created'));
+                this.close();
+                return;
+            }
+            this.close();
+        };
+        new Setting(contentEl)
+            .setName(tt('Minutes planned next'))
+            .addText((text) => {
+                text.inputEl.type = 'number';
+                text.inputEl.min = '1';
+                text.inputEl.max = '1440';
+                text.inputEl.step = '1';
+                text.inputEl.placeholder = String(this.plugin.settings.defaultFocusMin);
+                text.inputEl.autocomplete = 'off';
+                this.minutesInput = text.inputEl;
+                text.inputEl.addEventListener('keydown', (event) => {
+                    if (event.key === 'Enter') {
+                        event.preventDefault();
+                        void submit();
+                    }
+                });
+            });
+        new Setting(contentEl)
+            .addButton((button) => button.setButtonText(tt('Cancel')).onClick(() => this.close()))
+            .addButton((button) => button.setButtonText(tt('Create follow-up block')).setCta().onClick(() => { void submit(); }));
+        this.focusTimer = window.setTimeout(() => {
+            this.focusTimer = null;
+            if (!this.contentEl.isConnected) return;
+            this.minutesInput?.focus();
+        }, 50);
+    }
+
+    onClose(): void {
+        if (this.focusTimer !== null) window.clearTimeout(this.focusTimer);
+        this.focusTimer = null;
         this.contentEl.empty();
     }
 }

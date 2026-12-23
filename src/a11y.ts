@@ -17,11 +17,8 @@ export function setAccessibleName(el: HTMLElement, text: string): void {
             return;
         }
     }
-    const span = el.ownerDocument.createElement('span');
-    span.className = 'faketime-sr-only';
+    const span = el.createSpan({ cls: 'faketime-sr-only', text });
     span.id = `faketime-sr-${++srLabelSeq}`;
-    span.setText(text);
-    el.appendChild(span);
     el.removeAttribute('aria-label');
     el.setAttribute('aria-labelledby', span.id);
 }

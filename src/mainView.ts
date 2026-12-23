@@ -24,7 +24,7 @@ import {
     type Schedule,
 } from './timing';
 import { isChinese, quadrantLabel, tt, ttf } from './i18n';
-import { AddBlockModal, EditBreakModal, PresetModal } from './modals';
+import { AddBlockModal, EditBreakModal, PlanExtraTimeModal, PresetModal } from './modals';
 import { exportStateToMarkdown } from './exportHook';
 import { setAccessibleName } from './a11y';
 
@@ -462,14 +462,18 @@ export class FakeTimeView extends ItemView {
                 text: ttf('Give {count} more min', { count: 5 }),
             });
             extendBtn.addEventListener('click', () => { void this.plugin.extendCurrent(5 * 60); });
-            const laterBtn = overtime.createEl('button', {
-                cls: 'ft-mini-btn ft-overtime-later',
-                text: tt('Pause, do later'),
-                attr: {
-                    'data-tip': tt('Pause now: bank elapsed time and put the unfinished part at the end of the reserved queue (overtime estimates with the default new-block minutes)'),
-                },
-            });
-            laterBtn.addEventListener('click', () => { void this.plugin.moveCurrentToEnd(); });
+            if (current.block.kind === 'focus') {
+                const planBtn = overtime.createEl('button', {
+                    cls: 'ft-mini-btn ft-overtime-plan',
+                    text: tt('Plan more time…'),
+                    attr: {
+                        'data-tip': tt('End this segment now, enter how many minutes you plan next, and create another block for the same task at the top of the reserved queue (Cancel keeps the timer running)'),
+                    },
+                });
+                planBtn.addEventListener('click', () => {
+                    new PlanExtraTimeModal(this.app, this.plugin, current.block.id, Date.now()).open();
+                });
+            }
             this.live.overtimeActions = overtime;
         }
 

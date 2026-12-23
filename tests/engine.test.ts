@@ -7,7 +7,7 @@ import {
     breakEligibility,
     completeCurrent,
     createEmptyState,
-    deferCurrent,
+    planExtraBlock,
     extendCurrent,
     handleSuspendGap,
     insertBreak,
@@ -693,19 +693,64 @@ describe('pool reorder, defer and break edge cases', () => {
         expect(state.tower.some((block) => block.status === 'current')).toBe(false);
     });
 
-    it('deferCurrent locks elapsed time and puts an overtime continuation at the END of queue', () => {
+    it('planExtraBlock ends the overtime segment and creates a same-task block with entered minutes at queue front', () => {
         const state = createEmptyState(at(9));
-        const task = addPoolBlock(state, { title: '超时任务', minutes: 20, quadrant: 'q1' });
+        const task = addPoolBlock(state, { title: '超时任务', minutes: 20, quadrant: 'q1', noteLink: 'Projects/Plan.md' });
         const queued = schedulePoolBlock(state, addPoolBlock(state, { title: '后排任务', minutes: 10, quadrant: 'q2' }).id)!;
         startPoolBlock(state, task.id, at(9));
-        const result = deferCurrent(state, at(9, 25), 15 * 60);
-        expect(result.done?.actualSec).toBe(25 * 60);
-        expect(result.deferred?.title).toBe('超时任务');
-        expect(result.deferred?.plannedSec).toBe(15 * 60); // fallback estimate for overtime
+        const result = planExtraBlock(state, at(9, 25), 12);
+        expect(result).not.toBeNull();
+        expect(result!.ended.status).toBe('done');
+        expect(result!.ended.actualSec).toBe(25 * 60);
+        expect(result!.ended.startedAt).toBe(at(9));
+        expect(result!.ended.endedAt).toBe(at(9, 25));
+        expect(result!.next).toMatchObject({
+            title: '超时任务',
+            kind: 'focus',
+            quadrant: 'q1',
+            plannedSec: 12 * 60,
+            doneSec: 0,
+            status: 'planned',
+            noteLink: 'Projects/Plan.md',
+        });
+        expect(result!.next.id).not.toBe(task.id);
         const planned = state.tower.filter((block) => block.status === 'planned');
-        expect(planned[0].id).toBe(queued.id);
-        expect(planned[planned.length - 1].id).toBe(result.deferred?.id);
+        expect(planned.map((block) => block.id)).toEqual([result!.next.id, queued.id]);
+        expect(state.tower.some((block) => block.status === 'current')).toBe(false);
         expect(summarizeDoneBlocks(state.tower, createDefaultSettings()).focusSec).toBe(25 * 60);
+    });
+
+    it('planExtraBlock validates minutes and only works on a running focus block', () => {
+        const settings = createDefaultSettings();
+        const state = createEmptyState(at(9));
+        expect(planExtraBlock(state, at(9), 10)).toBeNull();
+        const breakBlock = insertBreak(state, 'shortBreak', null, settings)!;
+        startTowerBlock(state, breakBlock.id, at(9));
+        expect(planExtraBlock(state, at(9, 6), 10)).toBeNull();
+        expect(state.tower.some((block) => block.status === 'current')).toBe(true);
+        expect(state.tower.filter((block) => block.status === 'planned')).toHaveLength(0);
+
+        const idle = createEmptyState(at(9));
+        const task = addPoolBlock(idle, { title: '专注', minutes: 5, quadrant: 'q2' });
+        startPoolBlock(idle, task.id, at(9));
+        const snapshot = idle.tower.length;
+        expect(planExtraBlock(idle, at(9, 6), 0)).toBeNull();
+        expect(planExtraBlock(idle, at(9, 6), 1441)).toBeNull();
+        expect(planExtraBlock(idle, at(9, 6), Number.NaN)).toBeNull();
+        expect(idle.tower.length).toBe(snapshot);
+        const ok = planExtraBlock(idle, at(9, 6), 10);
+        expect(ok?.next.plannedSec).toBe(10 * 60);
+        expect(ok?.next.presetSeries).toBeUndefined();
+    });
+
+    it('planExtraBlock keeps the exact preset-instance title for a same-task continuation', () => {
+        const state = createEmptyState(at(9));
+        const block = addPresetInstanceToPool(state, { title: '工作', minutes: 20, quadrant: 'q2' });
+        startPoolBlock(state, block.id, at(9));
+        const res = planExtraBlock(state, at(9, 25), 10);
+        expect(res?.ended.title).toBe('工作一');
+        expect(res?.next.title).toBe('工作一');
+        expect(res?.next.presetSeries).toBeUndefined();
     });
 
     it('extendCurrent stacks repeated +5m clicks instead of resetting to 5m', () => {

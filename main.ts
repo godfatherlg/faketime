@@ -7,7 +7,6 @@ import {
     addPresetInstanceToPool as engineAddPresetInstanceToPool,
     compactPresetSeries as engineCompactPresetSeries,
     completeCurrent as engineCompleteCurrent,
-    deferCurrent as engineDeferCurrent,
     dismissCarryOver as engineDismissCarryOver,
     extendCurrent as engineExtendCurrent,
     handleSuspendGap as engineHandleSuspendGap,
@@ -16,6 +15,7 @@ import {
     movePoolItem as engineMovePoolItem,
     pauseCurrent as enginePauseCurrent,
     placePoolItem as enginePlacePoolItem,
+    planExtraBlock as enginePlanExtraBlock,
     removePoolBlock as engineRemovePoolBlock,
     removePlannedBlock as engineRemovePlannedBlock,
     removePreset as engineRemovePreset,
@@ -836,19 +836,34 @@ export default class FakeTimePlugin extends Plugin {
         await this.commit();
     }
 
-    /** Pause the current block and put its unfinished continuation at the end of the reserved queue. */
-    async moveCurrentToEnd(): Promise<void> {
-        const settled = await this.settleInactiveBeforeAction(Date.now());
-        const current = this.state.tower.find((block) => block.status === 'current');
-        if (!current && settled) return;
-        if (!current) {
-            new Notice(tt('No running block'));
-            return;
+    /**
+     * End the running focus segment at `requestedAt` and add another block for
+     * the same task with the exact minutes the user entered, first in the
+     * reserved queue (does not start it automatically).
+     */
+    async planExtraBlock(
+        blockId: string,
+        requestedAt: number,
+        minutes: number,
+    ): Promise<{ ok: boolean; reason?: 'stale' | 'invalid' }> {
+        if (!Number.isFinite(minutes) || minutes < 1 || minutes > 1440) return { ok: false, reason: 'invalid' };
+        const now = Date.now();
+        if (archiveIfNeeded(this.state, this.settings, now)) {
+            await this.commit();
+            return { ok: false, reason: 'stale' };
         }
-        const fallback = Math.max(60, Math.min(1440, Math.max(1, this.settings.defaultFocusMin)) * 60);
-        const result = engineDeferCurrent(this.state, Date.now(), fallback);
+        const current = this.state.tower.find((block) => block.status === 'current');
+        if (!current || current.id !== blockId || current.kind !== 'focus') return { ok: false, reason: 'stale' };
+        const endAt = Math.min(now, Math.max(requestedAt, current.runningSince ?? requestedAt));
+        const result = enginePlanExtraBlock(this.state, endAt, Math.round(minutes));
+        if (!result) return { ok: false, reason: 'invalid' };
+        this.lastNotifiedKey = null;
         await this.commit();
-        if (result.deferred) new Notice(ttf('Paused "{title}"; its continuation is at the end of the reserved queue', { title: current.title }));
+        new Notice(ttf('Ended this segment; created a "{title}" block of {minutes} min at the top of the reserved queue', {
+            title: result.next.title === 'Untitled' ? tt('Untitled') : result.next.title,
+            minutes: Math.round(result.next.plannedSec / 60),
+        }));
+        return { ok: true };
     }
 
     async acceptCarryOver(): Promise<void> {
