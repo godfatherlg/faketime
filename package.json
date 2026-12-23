@@ -1,0 +1,28 @@
+{
+	"name": "obsidian-faketime",
+	"version": "0.1.0",
+	"description": "A building-block time planner for Obsidian: stack what you actually did, line up what is next in four priority quadrants, and see when today will be done.",
+	"main": "main.js",
+	"scripts": {
+		"dev": "node esbuild.config.mjs",
+		"build": "tsc -noEmit -skipLibCheck && node esbuild.config.mjs production",
+		"version": "node version-bump.mjs && git add manifest.json versions.json",
+		"test": "vitest run",
+		"lint": "eslint src main.ts --max-warnings 0",
+		"check:i18n": "node scripts/check-i18n.mjs",
+		"check": "npm run build && npm run lint && npm run check:i18n && npm test"
+	},
+	"keywords": [],
+	"author": "godfatherlg",
+	"license": "MIT",
+	"devDependencies": {
+		"@types/node": "^20.19.43",
+		"esbuild": "0.14.47",
+		"eslint": "^9.39.4",
+		"eslint-plugin-obsidianmd": "^0.6.0",
+		"obsidian": "^1.13.1",
+		"tslib": "^2.4.0",
+		"typescript": "^5.9.3",
+		"vitest": "^3.2.7"
+	}
+}

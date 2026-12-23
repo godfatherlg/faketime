@@ -1,0 +1,15 @@
+# Build output
+main.js
+*.log
+
+# Dependencies
+node_modules/
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Obsidian
+data.json
