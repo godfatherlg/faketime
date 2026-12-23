@@ -28,12 +28,18 @@ import {
     setPlannedOrder,
     startPoolBlock,
     startTowerBlock,
+    startBreakNow,
+    immediateBreakEligibility,
+    addPresetInstanceToPool,
+    compactPresetSeries,
+    toChineseNumeral,
     updatePoolBlock,
+    updatePlannedBlock,
     updatePreset,
 } from '../src/engine';
 import { createDefaultSettings, isBackupData, normalizePluginData } from '../src/storage';
 import type { DayBar } from '../src/engine';
-import { computeSchedule, contrastTextColor, doneShadowRatio, formatShortDuration, formatClock, percentageBreakdown, standardTargetScore, summarizeDoneBlocks } from '../src/timing';
+import { computeSchedule, contrastTextColor, doneShadowRatio, formatDayLabel, formatShortDuration, formatClock, percentageBreakdown, standardTargetScore, summarizeDoneBlocks } from '../src/timing';
 import { exportStateToMarkdown } from '../src/exportHook';
 import { buildDayJournalSection, JOURNAL_END, JOURNAL_START, upsertManagedSection } from '../src/journal';
 import type { DayRecord, TowerBlock } from '../src/types';
@@ -806,5 +812,213 @@ describe('journal Markdown writer (pure)', () => {
         expect(replaced).toContain('新增一行');
         expect(replaced.split(JOURNAL_START)).toHaveLength(2);
         expect(replaced.split(JOURNAL_END)).toHaveLength(2);
+    });
+});
+
+describe('immediate break start and pure day labels', () => {
+    it('starts a break immediately from idle', () => {
+        const settings = createDefaultSettings();
+        const state = createEmptyState(at(9));
+        const result = startBreakNow(state, 'shortBreak', settings, at(9));
+        expect(result.started).not.toBeNull();
+        expect(state.tower).toHaveLength(1);
+        expect(state.tower[0]).toMatchObject({
+            status: 'current',
+            kind: 'shortBreak',
+            plannedSec: settings.shortBreakMin * 60,
+            runningSince: at(9),
+        });
+    });
+
+    it('pauses running focus and keeps its remainder first for after the break', () => {
+        const settings = createDefaultSettings();
+        const state = createEmptyState(at(9));
+        const task = addPoolBlock(state, { title: '方案', minutes: 25, quadrant: 'q2', noteLink: 'Projects/Plan.md' });
+        startPoolBlock(state, task.id, at(9));
+        const result = startBreakNow(state, 'longBreak', settings, at(9, 10));
+        expect(result.started?.kind).toBe('longBreak');
+        expect(state.tower.map((b) => b.status)).toEqual(['done', 'current', 'planned']);
+        const [done, current, remainder] = state.tower;
+        expect(done.actualSec).toBe(600);
+        expect(done.startedAt).toBe(at(9));
+        expect(done.endedAt).toBe(at(9, 10));
+        expect(current.kind).toBe('longBreak');
+        expect(current.plannedSec).toBe(settings.longBreakMin * 60);
+        expect(current.runningSince).toBe(at(9, 10));
+        expect(remainder).toMatchObject({
+            kind: 'focus',
+            title: '方案',
+            plannedSec: 15 * 60,
+            doneSec: 10 * 60,
+            quadrant: 'q2',
+            noteLink: 'Projects/Plan.md',
+        });
+        // Ending the break leaves the remainder ready to resume.
+        pauseCurrent(state, at(9, 15));
+        expect(state.tower.some((b) => b.status === 'current')).toBe(false);
+        expect(startTowerBlock(state, remainder.id, at(9, 15))).toBe(true);
+        expect(state.tower.find((b) => b.status === 'current')?.id).toBe(remainder.id);
+    });
+
+    it('switches from a running break to another break cleanly without phantom remainder', () => {
+        const settings = createDefaultSettings();
+        const state = createEmptyState(at(9));
+        startBreakNow(state, 'shortBreak', settings, at(9));
+        const second = startBreakNow(state, 'longBreak', settings, at(9, 5));
+        expect(second.started?.kind).toBe('longBreak');
+        expect(state.tower).toHaveLength(2);
+        expect(state.tower[0].kind).toBe('shortBreak');
+        expect(state.tower[0].status).toBe('done');
+        expect(state.tower[0].actualSec).toBe(300);
+        expect(state.tower[1].status).toBe('current');
+        expect(state.pool).toHaveLength(0);
+    });
+
+    it('immediate break cooldown counts actual elapsed focus and does not mutate on preview', () => {
+        const settings = createDefaultSettings();
+        settings.breakCooldownEnabled = true;
+        settings.breakCooldownMin = 20;
+        const state = createEmptyState(at(8, 50));
+        const firstBreak = insertBreak(state, 'shortBreak', null, settings)!;
+        startTowerBlock(state, firstBreak.id, at(8, 50));
+        pauseCurrent(state, at(8, 55));
+        // Add planned focus after the first break: full planned duration counts for queued insertion,
+        // but immediate break only counts what is actually worked by now.
+        const task = addPoolBlock(state, { title: '专注', minutes: 30, quadrant: 'q2' });
+        startPoolBlock(state, task.id, at(8, 55));
+        const preview = immediateBreakEligibility(state, settings, at(9));
+        expect(preview.allowed).toBe(false);
+        expect(preview.lowerNeededSec).toBe(15 * 60); // only 5 actual minutes worked so far
+        expect(state.tower.filter((b) => b.status === 'done')).toHaveLength(1); // preview did not settle current
+        expect(immediateBreakEligibility(state, settings, at(9, 15)).allowed).toBe(true);
+        const started = startBreakNow(state, 'shortBreak', settings, at(9, 15));
+        expect(started.started).not.toBeNull();
+        expect(state.tower.some((b) => b.status === 'done' && b.actualSec === 20 * 60)).toBe(true);
+    });
+
+    it('formats day labels in English and Chinese without moment and validates dates', () => {
+        expect(formatDayLabel('2026-12-24', false)).toBe('Dec 24, Thu');
+        expect(formatDayLabel('2026-12-24', true)).toBe('12月24日 周四');
+        expect(formatDayLabel('2026-02-30', false)).toBe('2/30');
+        expect(formatDayLabel('bad', true)).toBe('bad');
+    });
+});
+
+describe('daily preset block numbering and compaction', () => {
+    const workPreset = { title: '工作', minutes: 25, quadrant: 'q2' as const };
+
+    it('numbers each preset addition per series for today using Chinese numerals', () => {
+        const state = createEmptyState(at(9));
+        const a1 = addPresetInstanceToPool(state, workPreset);
+        const a2 = addPresetInstanceToPool(state, workPreset);
+        const r1 = addPresetInstanceToPool(state, { title: '阅读', minutes: 15, quadrant: 'q3' });
+        const a3 = addPresetInstanceToPool(state, workPreset);
+        expect(a1.title).toBe('工作一');
+        expect(a2.title).toBe('工作二');
+        expect(a3.title).toBe('工作三');
+        expect(r1.title).toBe('阅读一');
+        expect(a1.presetSeries).toBe('工作');
+        expect(state.pool.map((b) => b.title)).toEqual(['工作一', '工作二', '阅读一', '工作三']);
+        expect(toChineseNumeral(1)).toBe('一');
+        expect(toChineseNumeral(10)).toBe('十');
+        expect(toChineseNumeral(11)).toBe('十一');
+        expect(toChineseNumeral(20)).toBe('二十');
+        expect(toChineseNumeral(105)).toBe('一百零五');
+        // Manual non-preset blocks are not auto-numbered.
+        const manual = addPoolBlock(state, { title: '手动事项', minutes: 20, quadrant: 'q1' });
+        expect(manual.title).toBe('手动事项');
+        expect(manual.presetSeries).toBeUndefined();
+    });
+
+    it('compacts numbers across pool and tower after deletions and on manual rename', () => {
+        const state = createEmptyState(at(9));
+        const w1 = addPresetInstanceToPool(state, workPreset);
+        const w2 = addPresetInstanceToPool(state, workPreset);
+        const w3 = addPresetInstanceToPool(state, workPreset);
+        const w4 = addPresetInstanceToPool(state, workPreset);
+        schedulePoolBlock(state, w3.id); // w3 moves to tower planned, keeps order rank 3
+        removePoolBlock(state, w2.id); // delete #2 -> #3 and #4 shift down
+        const seriesTitles = [...state.tower, ...state.pool]
+            .filter((b) => b.presetSeries === '工作')
+            .sort((a, b) => (a.seriesOrder ?? 0) - (b.seriesOrder ?? 0))
+            .map((b) => b.title);
+        expect(seriesTitles).toEqual(['工作一', '工作二', '工作三']);
+        expect(state.tower.find((b) => b.id === w3.id)?.title).toBe('工作二');
+        expect(state.pool.some((b) => b.id === w1.id)).toBe(true);
+        expect(state.pool.some((b) => b.id === w4.id)).toBe(true);
+
+        // Manual rename detaches the item from auto-numbering and compacts the rest.
+        updatePoolBlock(state, w4.id, { title: '自定义名称' });
+        expect(state.pool.find((b) => b.id === w4.id)?.presetSeries).toBeUndefined();
+        const remaining = [...state.tower, ...state.pool]
+            .filter((b) => b.presetSeries === '工作')
+            .sort((a, b) => (a.seriesOrder ?? 0) - (b.seriesOrder ?? 0))
+            .map((b) => b.title);
+        expect(remaining).toEqual(['工作一', '工作二']);
+        // Saving unchanged title does not detach a numbered item.
+        const planned = state.tower.find((b) => b.id === w3.id)!;
+        updatePlannedBlock(state, w3.id, { title: planned.title, quadrant: 'q1' });
+        expect(planned.presetSeries).toBe('工作');
+        expect(planned.quadrant).toBe('q1');
+    });
+
+    it('restores exact series positions on undo compaction and keeps fields through pause/resume', () => {
+        const state = createEmptyState(at(9));
+        const w1 = addPresetInstanceToPool(state, workPreset);
+        const w2 = addPresetInstanceToPool(state, workPreset);
+        const w3 = addPresetInstanceToPool(state, workPreset);
+        const snapshot = { ...w2 };
+        removePoolBlock(state, w2.id);
+        expect(state.pool.map((b) => b.title)).toEqual(['工作一', '工作二']);
+        state.pool.splice(1, 0, snapshot);
+        compactPresetSeries(state);
+        expect(state.pool.map((b) => b.title)).toEqual(['工作一', '工作二', '工作三']);
+
+        startPoolBlock(state, w2.id, at(9)); // start w2 -> becomes current with presetSeries
+        pauseCurrent(state, at(9, 5)); // pause -> planned remainder keeps presetSeries
+        const rem = state.tower.find((b) => b.status === 'planned' && b.presetSeries === '工作');
+        expect(rem?.presetSeries).toBe('工作');
+        expect(rem?.title).toBe('工作二');
+        expect(w1.title).toBe('工作一');
+        expect(w3.title).toBe('工作三');
+    });
+
+    it('resets numbering on a new day and brings carry-over items without number collisions', () => {
+        const settings = createDefaultSettings();
+        const state = createEmptyState(at(23, 50));
+        addPresetInstanceToPool(state, workPreset);
+        addPresetInstanceToPool(state, workPreset);
+        expect(archiveIfNeeded(state, settings, at(0, 5, 24))).toBe(true);
+        expect(state.carryOver?.items).toHaveLength(2);
+        expect(acceptCarryOver(state)).toBe(2);
+        // Today's fresh preset click starts after existing carried series without duplicates;
+        // with an empty board on a new day it starts from 工作一.
+        const freshDay = createEmptyState(at(8, 24));
+        addPresetInstanceToPool(freshDay, workPreset);
+        expect(freshDay.pool[0].title).toBe('工作一');
+
+        // Adding carry-over items onto a day that already has 工作一 appends without collision.
+        state.pool = [addPresetInstanceToPool(state, workPreset)];
+        expect(acceptCarryOver(state)).toBe(0); // carryOver was already cleared above
+        state.carryOver = { date: '2026-12-23', items: [{ id: 'c1', title: '工作二', quadrant: 'q2', remainingSec: 600, doneSec: 0, presetSeries: '工作' }] };
+        acceptCarryOver(state);
+        const titles = state.pool.map((b) => b.title);
+        expect(new Set(titles).size).toBe(titles.length);
+        expect(titles.sort()).toEqual(['工作一', '工作二'].sort());
+    });
+
+    it('normalizes imported preset series to contiguous numbers without touching archived history', () => {
+        const historyTitle = '工作二';
+        const data = normalizePluginData({
+            state: {
+                dayKey: '2026-12-24',
+                tower: [{ id: 't1', title: '工作三', kind: 'focus', quadrant: 'q2', plannedSec: 600, status: 'planned', presetSeries: '工作', seriesOrder: 3 }],
+                pool: [{ id: 'p1', title: '工作一', quadrant: 'q2', remainingSec: 600, doneSec: 0, presetSeries: '工作', seriesOrder: 1 }],
+                history: [{ date: '2026-12-23', blocks: [{ id: 'h1', title: historyTitle, kind: 'focus', quadrant: 'q2', plannedSec: 600, actualSec: 600, status: 'done', presetSeries: '工作' }], focusSec: 600, breakSec: 0, score: 9, quadrantSec: { q1: 0, q2: 600, q3: 0, q4: 0 }, mixedColor: null }],
+            },
+        }, at(9, 0, 24));
+        const titles = [...data.state.tower, ...data.state.pool].map((b) => b.title);
+        expect(titles.sort()).toEqual(['工作一', '工作二'].sort());
+        expect(data.state.history[0].blocks[0].title).toBe('工作二');
     });
 });

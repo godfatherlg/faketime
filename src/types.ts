@@ -23,6 +23,10 @@ export interface PoolBlock {
     doneSec: number;
     /** Optional vault note link opened by the task's link button. */
     noteLink?: string;
+    /** Base name of the preset-numbered series this block belongs to (today only). */
+    presetSeries?: string;
+    /** Immutable creation rank used to order items when compacting numbers. */
+    seriesOrder?: number;
 }
 
 export interface CarryOverItem {
@@ -32,6 +36,8 @@ export interface CarryOverItem {
     remainingSec: number;
     doneSec: number;
     noteLink?: string;
+    presetSeries?: string;
+    seriesOrder?: number;
 }
 
 export interface CarryOverOffer {
@@ -66,6 +72,10 @@ export interface TowerBlock {
     runningSince?: number;
     /** Optional vault note link carried through pool/planned/current/done. */
     noteLink?: string;
+    /** Base name of the preset-numbered series this block belongs to (today only). */
+    presetSeries?: string;
+    /** Immutable creation rank used to order items when compacting numbers. */
+    seriesOrder?: number;
 }
 
 export interface DayRecord {

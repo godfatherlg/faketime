@@ -4,6 +4,8 @@ import {
     archiveIfNeeded,
     addPoolBlock as engineAddPoolBlock,
     addPreset as engineAddPreset,
+    addPresetInstanceToPool as engineAddPresetInstanceToPool,
+    compactPresetSeries as engineCompactPresetSeries,
     completeCurrent as engineCompleteCurrent,
     deferCurrent as engineDeferCurrent,
     dismissCarryOver as engineDismissCarryOver,
@@ -24,6 +26,7 @@ import {
     snapshotCurrent,
     startPoolBlock as engineStartPoolBlock,
     startTowerBlock as engineStartTowerBlock,
+    startBreakNow as engineStartBreakNow,
     updatePlannedBreakDuration as engineUpdatePlannedBreakDuration,
     updatePoolBlock as engineUpdatePoolBlock,
     updatePlannedBlock as engineUpdatePlannedBlock,
@@ -62,6 +65,7 @@ export default class FakeTimePlugin extends Plugin {
     private settingTab!: FakeTimeSettingTab;
     private openingMain = false;
     private openingStats = false;
+    private breakStartInFlight = false;
     private sidebarSyncToken = 0;
     private sidebarOpenBySetting = false;
     private sidebarLayoutTimer: number | null = null;
@@ -166,13 +170,13 @@ export default class FakeTimePlugin extends Plugin {
         });
         this.addCommand({
             id: 'insert-short-break',
-            name: tt('Insert short break'),
-            callback: () => { void this.insertBreakAtSelection('shortBreak', null); },
+            name: tt('Start short break'),
+            callback: () => { void this.startBreakNow('shortBreak'); },
         });
         this.addCommand({
             id: 'insert-long-break',
-            name: tt('Insert long break'),
-            callback: () => { void this.insertBreakAtSelection('longBreak', null); },
+            name: tt('Start long break'),
+            callback: () => { void this.startBreakNow('longBreak'); },
         });
         this.addCommand({
             id: 'pause-current',
@@ -656,20 +660,12 @@ export default class FakeTimePlugin extends Plugin {
     }
 
     async addPresetBlock(preset: { title: string; minutes: number; quadrant: Quadrant }, quadrant?: Quadrant): Promise<void> {
-        engineAddPoolBlock(this.state, {
-            title: preset.title,
-            minutes: preset.minutes,
-            quadrant: quadrant ?? preset.quadrant,
-        });
+        engineAddPresetInstanceToPool(this.state, preset, quadrant);
         await this.commit();
     }
 
     async addPresetToTower(preset: { title: string; minutes: number; quadrant: Quadrant }, position?: number): Promise<void> {
-        const block = engineAddPoolBlock(this.state, {
-            title: preset.title,
-            minutes: preset.minutes,
-            quadrant: preset.quadrant,
-        });
+        const block = engineAddPresetInstanceToPool(this.state, preset, preset.quadrant);
         engineSchedulePoolBlock(this.state, block.id, position);
         await this.commit();
     }
@@ -695,6 +691,7 @@ export default class FakeTimePlugin extends Plugin {
         if (this.state.pool.some((item) => item.id === block.id)) return;
         const copy = { ...block };
         this.state.pool.splice(Math.min(index, this.state.pool.length), 0, copy);
+        engineCompactPresetSeries(this.state);
         await this.commit();
     }
 
@@ -873,6 +870,36 @@ export default class FakeTimePlugin extends Plugin {
         void this.app.workspace.openLinkText(link, '', false);
     }
 
+    /** Start a break immediately, pausing any running block and keeping its focus remainder first. */
+    async startBreakNow(kind: 'shortBreak' | 'longBreak'): Promise<boolean> {
+        if (this.breakStartInFlight) return false;
+        this.breakStartInFlight = true;
+        try {
+            await this.settleInactiveBeforeAction(Date.now());
+            const result = engineStartBreakNow(this.state, kind, this.settings, Date.now());
+            if (!result.started) {
+                const lines = [tt('Rest not ready yet')];
+                if (result.eligibility.lowerNeededSec > 0) {
+                    lines.push(ttf('Still need {min} min of work since the previous break', {
+                        min: Math.max(1, Math.ceil(result.eligibility.lowerNeededSec / 60)),
+                    }));
+                }
+                if (result.eligibility.upperNeededSec > 0) {
+                    lines.push(ttf('Need {min} min of work before the next break', {
+                        min: Math.max(1, Math.ceil(result.eligibility.upperNeededSec / 60)),
+                    }));
+                }
+                new Notice(lines.join(' · '));
+                return false;
+            }
+            this.lastNotifiedKey = null;
+            await this.commit();
+            return true;
+        } finally {
+            this.breakStartInFlight = false;
+        }
+    }
+
     async insertBreakAtSelection(kind: BlockKind, afterId: string | null): Promise<void> {
         const block = engineInsertBreak(this.state, kind, afterId, this.settings);
         if (!block) {
@@ -920,6 +947,7 @@ export default class FakeTimePlugin extends Plugin {
                 const copy: TowerBlock = { ...removed };
                 if (anchor) this.state.tower.splice(this.state.tower.indexOf(anchor), 0, copy);
                 else this.state.tower.push(copy);
+                engineCompactPresetSeries(this.state);
                 await this.commit();
             });
         }

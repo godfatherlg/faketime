@@ -11,7 +11,7 @@ import {
     type TowerBlock,
 } from './types';
 import { DEFAULT_COLORS, DEFAULT_SCORES, dateKey, parseHexColor, summarizeDoneBlocks } from './timing';
-import { createEmptyState, pruneHistoryDetails, uid } from './engine';
+import { compactPresetSeries, createEmptyState, pruneHistoryDetails, uid } from './engine';
 
 export const DEFAULT_STANDARD_HOURS = 8;
 
@@ -170,6 +170,10 @@ function normalizePoolBlock(raw: unknown, usedIds: Set<string>): PoolBlock | nul
     };
     const noteLink = cleanNoteLink(raw.noteLink);
     if (noteLink) block.noteLink = noteLink;
+    if (typeof raw.presetSeries === 'string' && raw.presetSeries.trim()) {
+        block.presetSeries = raw.presetSeries.trim().slice(0, 100);
+        block.seriesOrder = typeof raw.seriesOrder === 'number' && Number.isFinite(raw.seriesOrder) ? raw.seriesOrder : 0;
+    }
     return block;
 }
 
@@ -195,6 +199,10 @@ function normalizeTowerBlock(raw: unknown, usedIds: Set<string>, forceDone = fal
     }
     const noteLink = cleanNoteLink(raw.noteLink);
     if (noteLink) block.noteLink = noteLink;
+    if (typeof raw.presetSeries === 'string' && raw.presetSeries.trim()) {
+        block.presetSeries = raw.presetSeries.trim().slice(0, 100);
+        block.seriesOrder = typeof raw.seriesOrder === 'number' && Number.isFinite(raw.seriesOrder) ? raw.seriesOrder : 0;
+    }
     if (status === 'done') {
         block.actualSec = Math.max(0, clampNumber(raw.actualSec, 0, 0, 48 * 3600));
         block.startedAt = typeof raw.startedAt === 'number' && Number.isFinite(raw.startedAt) ? raw.startedAt : undefined;
@@ -280,6 +288,7 @@ function normalizeCarryOver(raw: unknown, usedIds: Set<string>): CarryOverOffer 
             remainingSec: poolBlock.remainingSec,
             doneSec: poolBlock.doneSec,
             ...(poolBlock.noteLink ? { noteLink: poolBlock.noteLink } : {}),
+            ...(poolBlock.presetSeries ? { presetSeries: poolBlock.presetSeries } : {}),
         });
     }
     return outItems.length > 0 ? { date: raw.date, items: outItems } : undefined;
@@ -328,6 +337,7 @@ export function normalizeState(raw: unknown, now: number, settings: Settings = c
             : undefined,
         carryOver: normalizeCarryOver(raw.carryOver, usedIds),
     };
+    compactPresetSeries(state);
     return state;
 }
 

@@ -38,6 +38,26 @@ export function formatClockRange(start: number, end: number): string {
 }
 
 /** Short human duration for labels: `45s`, `25m`, `1h20m`. */
+const SHORT_MONTHS_EN = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const SHORT_WEEKDAYS_EN = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const WEEKDAYS_ZH = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
+
+/** Localized compact day label such as `12月24日 周四` or `Dec 24, Thu` (no moment dependency). */
+export function formatDayLabel(key: string, chinese: boolean): string {
+    const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(key);
+    if (!match) return key;
+    const year = Number(match[1]);
+    const month = Number(match[2]);
+    const day = Number(match[3]);
+    const date = new Date(year, month - 1, day, 12, 0, 0, 0);
+    const valid = date.getFullYear() === year && date.getMonth() === month - 1 && date.getDate() === day;
+    const weekday = date.getDay();
+    if (!valid) return `${month}/${day}`;
+    return chinese
+        ? `${month}月${day}日 ${WEEKDAYS_ZH[weekday]}`
+        : `${SHORT_MONTHS_EN[month - 1]} ${day}, ${SHORT_WEEKDAYS_EN[weekday]}`;
+}
+
 export function formatShortDuration(sec: number): string {
     const safe = Number.isFinite(sec) ? Math.max(0, sec) : 0;
     const roundedSeconds = Math.round(safe);

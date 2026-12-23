@@ -71,6 +71,7 @@ export function schedulePoolBlock(state: FtState, poolId: string, position?: num
         doneSec: poolBlock.doneSec,
         status: 'planned',
         ...(poolBlock.noteLink ? { noteLink: poolBlock.noteLink } : {}),
+        ...seriesProps(poolBlock),
     };
     const at = typeof position === 'number' && Number.isFinite(position)
         ? Math.min(planned.length, Math.max(0, Math.trunc(position)))
@@ -82,7 +83,7 @@ export function schedulePoolBlock(state: FtState, poolId: string, position?: num
 
 export function addPoolBlock(
     state: FtState,
-    input: { title: string; minutes: number; quadrant: Quadrant; presetId?: string; noteLink?: string },
+    input: { title: string; minutes: number; quadrant: Quadrant; presetId?: string; noteLink?: string; presetSeries?: string; seriesOrder?: number },
 ): PoolBlock {
     const title = input.title.trim();
     const minutes = Number.isFinite(input.minutes) ? Math.min(1440, Math.max(1, Math.round(input.minutes))) : 25;
@@ -94,6 +95,7 @@ export function addPoolBlock(
         remainingSec: minutes * 60,
         doneSec: 0,
         ...(noteLink ? { noteLink } : {}),
+        ...(input.presetSeries ? { presetSeries: input.presetSeries, seriesOrder: input.seriesOrder ?? 0 } : {}),
     };
     state.pool.push(block);
     return block;
@@ -106,7 +108,14 @@ export function updatePoolBlock(
 ): PoolBlock | null {
     const block = state.pool.find((item) => item.id === id);
     if (!block) return null;
-    if (typeof patch.title === 'string' && patch.title.trim()) block.title = patch.title.trim();
+    if (typeof patch.title === 'string' && patch.title.trim() && patch.title.trim() !== block.title) {
+        block.title = patch.title.trim();
+        if (block.presetSeries) {
+            delete block.presetSeries;
+            delete block.seriesOrder;
+            compactPresetSeries(state);
+        }
+    }
     if (typeof patch.minutes === 'number' && Number.isFinite(patch.minutes)) {
         block.remainingSec = Math.max(1, Math.min(1440 * 60, Math.round(patch.minutes * 60)));
     }
@@ -116,6 +125,90 @@ export function updatePoolBlock(
         if (link) block.noteLink = link;
         else delete block.noteLink;
     }
+    return block;
+}
+
+/** Chinese numeral for compact daily series labels (1 -> 一, 10 -> 十, 11 -> 十一, 105 -> 一百零五). */
+export function toChineseNumeral(value: number): string {
+    const digits = ['零', '一', '二', '三', '四', '五', '六', '七', '八', '九'];
+    const units = ['', '十', '百', '千'];
+    let n = Math.max(1, Math.floor(Number.isFinite(value) ? value : 1));
+    if (n >= 10000) return String(n);
+    let out = '';
+    let pos = 0;
+    let zeroPending = false;
+    while (n > 0) {
+        const d = n % 10;
+        if (d === 0) {
+            if (out && !zeroPending) zeroPending = true;
+        } else {
+            if (zeroPending) {
+                out = digits[0] + out;
+                zeroPending = false;
+            }
+            out = digits[d] + units[pos] + out;
+        }
+        pos++;
+        n = Math.floor(n / 10);
+    }
+    return out.replace(/^一十/, '十');
+}
+
+function seriesProps(source: { presetSeries?: string; seriesOrder?: number }): { presetSeries?: string; seriesOrder?: number } {
+    return source.presetSeries
+        ? { presetSeries: source.presetSeries, seriesOrder: source.seriesOrder ?? 0 }
+        : {};
+}
+
+function nextSeriesOrder(state: FtState, series: string): number {
+    let max = 0;
+    for (const block of [...state.tower, ...state.pool]) {
+        if (block.presetSeries === series && typeof block.seriesOrder === 'number' && block.seriesOrder > max) {
+            max = block.seriesOrder;
+        }
+    }
+    return max + 1;
+}
+
+/**
+ * Re-number today's preset instances in each series as 1..N with no gaps, ordered
+ * by their immutable creation rank. Only today's live tower and quadrant pool are
+ * touched; archived history from earlier days keeps its recorded titles.
+ */
+export function compactPresetSeries(state: FtState): void {
+    const groups = new Map<string, Array<{ item: PoolBlock | TowerBlock; order: number; pos: number }>>();
+    [...state.tower, ...state.pool].forEach((block, pos) => {
+        const series = block.presetSeries;
+        if (!series) return;
+        const order = typeof block.seriesOrder === 'number' && Number.isFinite(block.seriesOrder) ? block.seriesOrder : pos;
+        block.seriesOrder = order;
+        const list = groups.get(series) ?? [];
+        list.push({ item: block, order, pos });
+        groups.set(series, list);
+    });
+    for (const [series, entries] of groups) {
+        entries.sort((a, b) => a.order - b.order || a.pos - b.pos);
+        entries.forEach((entry, index) => {
+            entry.item.title = series + toChineseNumeral(index + 1);
+        });
+    }
+}
+
+/** Add one preset instance to a quadrant pool with today's next number in that series. */
+export function addPresetInstanceToPool(
+    state: FtState,
+    preset: { title: string; minutes: number; quadrant: Quadrant },
+    targetQuadrant?: Quadrant,
+): PoolBlock {
+    const series = preset.title.trim() || 'Untitled';
+    const block = addPoolBlock(state, {
+        title: series,
+        minutes: preset.minutes,
+        quadrant: targetQuadrant ?? preset.quadrant,
+        presetSeries: series,
+        seriesOrder: nextSeriesOrder(state, series),
+    });
+    compactPresetSeries(state);
     return block;
 }
 
@@ -161,6 +254,7 @@ export function removePoolBlock(state: FtState, id: string): boolean {
     const index = state.pool.findIndex((block) => block.id === id);
     if (index < 0) return false;
     state.pool.splice(index, 1);
+    compactPresetSeries(state);
     return true;
 }
 
@@ -180,10 +274,7 @@ export interface PauseResult {
  * block (carrying the earlier done seconds, drawn as its shadow), so it is the
  * first thing to resume and nothing is dropped back into a quadrant by default.
  */
-function pauseCurrentInternal(state: FtState, now: number): PauseResult {
-    const { done, current, planned } = splitTower(state.tower);
-    state.lastActiveAt = now;
-    if (!current) return { done: null, plannedRemainder: null, hadCurrent: false };
+function pauseParts(current: TowerBlock, now: number, remainderId: string): { doneBlock: TowerBlock | null; plannedRemainder: TowerBlock | null } {
     const elapsedSec = currentElapsedSec(current, now);
     const priorDone = Math.max(0, current.doneSec ?? 0);
     let doneBlock: TowerBlock | null = null;
@@ -197,15 +288,13 @@ function pauseCurrentInternal(state: FtState, now: number): PauseResult {
             elapsedSec: undefined,
             runningSince: undefined,
         };
-        done.push(doneBlock);
     }
-
     let plannedRemainder: TowerBlock | null = null;
     if (current.kind === 'focus') {
         const remainingSec = current.plannedSec - elapsedSec;
         if (remainingSec > 0.5) {
             plannedRemainder = {
-                id: uid('p'),
+                id: remainderId,
                 title: current.title,
                 kind: 'focus',
                 quadrant: current.quadrant ?? 'q1',
@@ -213,11 +302,20 @@ function pauseCurrentInternal(state: FtState, now: number): PauseResult {
                 doneSec: priorDone + elapsedSec,
                 status: 'planned',
                 ...(current.noteLink ? { noteLink: current.noteLink } : {}),
+                ...seriesProps(current),
             };
-            planned.unshift(plannedRemainder);
         }
     }
+    return { doneBlock, plannedRemainder };
+}
 
+function pauseCurrentInternal(state: FtState, now: number): PauseResult {
+    const { done, current, planned } = splitTower(state.tower);
+    state.lastActiveAt = now;
+    if (!current) return { done: null, plannedRemainder: null, hadCurrent: false };
+    const { doneBlock, plannedRemainder } = pauseParts(current, now, uid('p'));
+    if (doneBlock) done.push(doneBlock);
+    if (plannedRemainder) planned.unshift(plannedRemainder);
     state.tower = joinTower(done, null, planned);
     return { done: doneBlock, plannedRemainder, hadCurrent: true };
 }
@@ -273,6 +371,7 @@ export function deferCurrent(state: FtState, now: number, fallbackEstimateSec = 
         doneSec: Math.max(0, current.doneSec ?? 0) + (doneBlock?.actualSec ?? 0),
         status: 'planned',
         ...(current.noteLink ? { noteLink: current.noteLink } : {}),
+        ...seriesProps(current),
     };
     planned.push(continuation);
     state.tower = joinTower(done, null, planned);
@@ -319,6 +418,7 @@ export function startPoolBlock(state: FtState, poolId: string, now: number): boo
         elapsedSec: 0,
         runningSince: now,
         ...(poolBlock.noteLink ? { noteLink: poolBlock.noteLink } : {}),
+        ...seriesProps(poolBlock),
     };
     state.tower = joinTower(done, current, planned);
     state.lastActiveAt = now;
@@ -396,6 +496,7 @@ export function returnPlannedToPool(state: FtState, id: string, targetQuadrant?:
         remainingSec: Math.max(1, block.plannedSec),
         doneSec: Math.max(0, block.doneSec ?? 0),
         ...(block.noteLink ? { noteLink: block.noteLink } : {}),
+        ...seriesProps(block),
     });
     state.tower = joinTower(done, current, planned);
     return true;
@@ -407,6 +508,7 @@ export function removePlannedBlock(state: FtState, id: string): boolean {
     if (index < 0) return false;
     planned.splice(index, 1);
     state.tower = joinTower(done, current, planned);
+    compactPresetSeries(state);
     return true;
 }
 
@@ -417,7 +519,14 @@ export function updatePlannedBlock(
 ): TowerBlock | null {
     const block = state.tower.find((item) => item.id === id && item.status === 'planned');
     if (!block) return null;
-    if (typeof patch.title === 'string' && patch.title.trim()) block.title = patch.title.trim();
+    if (typeof patch.title === 'string' && patch.title.trim() && patch.title.trim() !== block.title) {
+        block.title = patch.title.trim();
+        if (block.presetSeries) {
+            delete block.presetSeries;
+            delete block.seriesOrder;
+            compactPresetSeries(state);
+        }
+    }
     if (typeof patch.minutes === 'number' && Number.isFinite(patch.minutes)) {
         block.plannedSec = Math.max(1, Math.min(1440 * 60, Math.round(patch.minutes * 60)));
     }
@@ -585,6 +694,64 @@ export function insertBreak(
     return breakBlock;
 }
 
+/**
+ * Non-mutating eligibility for starting a break immediately: current work is
+ * settled at `now` (so actual worked minutes, not the whole planned estimate,
+ * count below the break) and the remainder sits right after the break.
+ */
+export function immediateBreakEligibility(state: FtState, settings: Settings, now: number): BreakEligibility {
+    const { done, current, planned } = splitTower(state.tower);
+    const simulatedDone = [...done];
+    const simulatedPlanned = [...planned];
+    if (current) {
+        const parts = pauseParts(current, now, `${current.id}:remainder`);
+        if (parts.doneBlock) simulatedDone.push(parts.doneBlock);
+        if (parts.plannedRemainder) simulatedPlanned.unshift(parts.plannedRemainder);
+    }
+    const sequence = [...simulatedDone, ...simulatedPlanned];
+    return eligibilityAt(sequence, simulatedDone.length, settings);
+}
+
+export interface StartBreakNowResult {
+    started: TowerBlock | null;
+    eligibility: BreakEligibility;
+    pausedDone: TowerBlock | null;
+    pausedRemainder: TowerBlock | null;
+}
+
+/**
+ * Start a short/long break right now. Any running block is paused first using
+ * the normal pause rules (focus remainder becomes the first reserved block),
+ * then the new break becomes the running `current` block.
+ */
+export function startBreakNow(
+    state: FtState,
+    kind: BlockKind,
+    settings: Settings,
+    now: number,
+): StartBreakNowResult {
+    const eligibility = immediateBreakEligibility(state, settings, now);
+    if (!eligibility.allowed || (kind !== 'shortBreak' && kind !== 'longBreak')) {
+        return { started: null, eligibility, pausedDone: null, pausedRemainder: null };
+    }
+    const paused = pauseCurrentInternal(state, now);
+    const minutes = kind === 'shortBreak' ? settings.shortBreakMin : settings.longBreakMin;
+    const plannedSec = Math.max(30, Math.round((Number.isFinite(minutes) ? minutes : 5) * 60));
+    const started: TowerBlock = {
+        id: uid('br'),
+        title: kind === 'shortBreak' ? 'Short break' : 'Long break',
+        kind,
+        plannedSec,
+        status: 'current',
+        elapsedSec: 0,
+        runningSince: now,
+    };
+    const { done, planned } = splitTower(state.tower);
+    state.tower = joinTower(done, started, planned);
+    state.lastActiveAt = now;
+    return { started, eligibility, pausedDone: paused.done, pausedRemainder: paused.plannedRemainder };
+}
+
 const MAX_DETAIL_RECORDS = 400;
 const MAX_DAYS_RANGE = 10000;
 
@@ -656,6 +823,7 @@ function makeSegmentDone(current: TowerBlock, segmentEndMs: number): TowerBlock 
         startedAt: segmentStartMs,
         endedAt: endMs,
         ...(current.noteLink ? { noteLink: current.noteLink } : {}),
+        ...seriesProps(current),
     };
 }
 
@@ -689,6 +857,7 @@ export function resumeCurrentAfterLoad(state: FtState, now: number): boolean {
             elapsedSec: 0,
             runningSince: now,
             ...(current.noteLink ? { noteLink: current.noteLink } : {}),
+            ...seriesProps(current),
         };
     }
     state.tower = joinTower(done, nextCurrent, planned);
@@ -744,6 +913,7 @@ export function archiveIfNeeded(
                     remainingSec,
                     doneSec: Math.max(0, current.doneSec ?? 0) + workedBeforeBoundarySec,
                     ...(current.noteLink ? { noteLink: current.noteLink } : {}),
+                    ...seriesProps(current),
                 });
             }
         }
@@ -757,6 +927,7 @@ export function archiveIfNeeded(
             remainingSec: block.plannedSec,
             doneSec: Math.max(0, block.doneSec ?? 0),
             ...(block.noteLink ? { noteLink: block.noteLink } : {}),
+            ...seriesProps(block),
         });
     }
     for (const block of state.pool) {
@@ -767,6 +938,7 @@ export function archiveIfNeeded(
             remainingSec: block.remainingSec,
             doneSec: Math.max(0, block.doneSec),
             ...(block.noteLink ? { noteLink: block.noteLink } : {}),
+            ...seriesProps(block),
         });
     }
 
@@ -825,6 +997,7 @@ export function handleSuspendGap(
             elapsedSec: 0,
             runningSince: now,
             ...(current.noteLink ? { noteLink: current.noteLink } : {}),
+            ...seriesProps(current),
         };
     }
     state.tower = joinTower(done, nextCurrent, planned);
@@ -844,6 +1017,7 @@ export function acceptCarryOver(state: FtState): number {
         let id = item.id;
         while (existingIds.has(id)) id = uid('p');
         existingIds.add(id);
+        const order = item.presetSeries ? nextSeriesOrder(state, item.presetSeries) : undefined;
         state.pool.push({
             id,
             title: item.title,
@@ -851,8 +1025,10 @@ export function acceptCarryOver(state: FtState): number {
             remainingSec: Math.max(1, item.remainingSec),
             doneSec: Math.max(0, item.doneSec),
             ...(item.noteLink ? { noteLink: item.noteLink } : {}),
+            ...(item.presetSeries && order !== undefined ? { presetSeries: item.presetSeries, seriesOrder: order } : {}),
         });
     }
+    compactPresetSeries(state);
     state.carryOver = undefined;
     return offer.items.length;
 }

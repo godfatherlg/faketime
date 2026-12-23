@@ -1,10 +1,10 @@
-import { getLanguage, moment } from 'obsidian';
+import { getLanguage } from 'obsidian';
 import type { Quadrant } from './types';
 
 type Lang = 'en' | 'zh';
 
 function detectLang(): Lang {
-    const tag = (getLanguage() || moment.locale() || 'en').toLowerCase();
+    const tag = (getLanguage() || 'en').toLowerCase();
     return tag.startsWith('zh') ? 'zh' : 'en';
 }
 
@@ -22,8 +22,8 @@ const UI_ZH: Record<string, string> = {
     'Quick add and start now': '快速添加并立即开始',
     'Start or pause focus': '开始或暂停专注',
     'Complete current and start next': '完成当前块并开始下一块',
-    'Insert short break': '插入短休息',
-    'Insert long break': '插入长休息',
+    'Start short break': '开始短休息',
+    'Start long break': '开始长休息',
     'Pause current block': '暂停当前块',
     'Complete current block': '完成当前块',
     'Carry over unfinished tasks': '把昨日未完成任务带入今天',
@@ -84,10 +84,10 @@ const UI_ZH: Record<string, string> = {
     'Need {min} min of work before the next break': '距离下一个休息还需要先安排工作 {min} 分钟',
     'Manage presets': '管理预设块',
     'Presets': '预设块',
-    'Insert short break after the selected block, or at the end': '在选中块后面插入短休息；没选中就放到末尾',
-    'Insert long break after the selected block, or at the end': '在选中块后面插入长休息；没选中就放到末尾',
+    'Start short break now (pauses current focus; remainder stays first on the tower)': '立即开始短休（暂停当前专注，剩余留在主塔第一位）',
+    'Start long break now (pauses current focus; remainder stays first on the tower)': '立即开始长休（暂停当前专注，剩余留在主塔第一位）',
     'Drop blocks here': '把块拖到这里',
-    'Click to add to {quadrant}; drag to another quadrant to add there, or drag to the tower to reserve': '点击加入「{quadrant}」；拖到其他象限可加进该象限，拖到主塔可直接预留',
+    'Click to add a numbered block to {quadrant} today (auto-numbers, compacts on delete); drag to another quadrant or the tower': '点击加入「{quadrant}」：今天每次加自动编号（一、二…），删除后自动连续；也可拖到其他象限或主塔',
     '{minutes} min': '{minutes} 分钟',
     'Shadow: {done} done, {left} left': '阴影：已做 {done}，还剩 {left}',
     'Reserve on the tower (does not start timer)': '预留到主塔（不开始计时）',

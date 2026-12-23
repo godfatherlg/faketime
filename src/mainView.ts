@@ -1,6 +1,6 @@
 import { ItemView, Notice, WorkspaceLeaf, setIcon } from 'obsidian';
 import type FakeTimePlugin from '../main';
-import { breakEligibility, type BreakEligibility } from './engine';
+import { immediateBreakEligibility, type BreakEligibility } from './engine';
 import {
     QUADRANTS,
     type PoolBlock,
@@ -159,7 +159,7 @@ export class FakeTimeView extends ItemView {
     private poolDrop: { quadrant: Quadrant; beforeId: string | null } | null = null;
     private flashTimer: number | null = null;
     private breakButtonsBound = new WeakSet<HTMLElement>();
-    private lastBreakAnchorId: string | null = null;
+    private lastBreakSignature = '';
 
     private win(): Window {
         return this.contentEl.ownerDocument.defaultView ?? window;
@@ -246,7 +246,6 @@ export class FakeTimeView extends ItemView {
                 this.plugin.settings,
             );
         }
-        this.refreshBreakButtons();
     }
 
     private pxPerMin(): number {
@@ -288,6 +287,7 @@ export class FakeTimeView extends ItemView {
         this.insertLineEl = null;
         this.detailStructureKey = '';
         this.detailTextEl = null;
+        this.lastBreakSignature = '';
         if (this.lineFrame !== null) {
             this.win().cancelAnimationFrame(this.lineFrame);
             this.lineFrame = null;
@@ -515,10 +515,10 @@ export class FakeTimeView extends ItemView {
         return button;
     }
 
-    private breakAnchorId(): string | null {
-        if (!this.selectedId) return null;
-        const block = this.plugin.state.tower.find((item) => item.id === this.selectedId);
-        return block && block.status !== 'done' ? block.id : null;
+    private breakAllowedTip(kind: 'shortBreak' | 'longBreak'): string {
+        return kind === 'shortBreak'
+            ? tt('Start short break now (pauses current focus; remainder stays first on the tower)')
+            : tt('Start long break now (pauses current focus; remainder stays first on the tower)');
     }
 
     private breakBlockedTip(eligibility: BreakEligibility): string[] {
@@ -548,14 +548,21 @@ export class FakeTimeView extends ItemView {
     }
 
     private refreshBreakButtons(): void {
-        const anchorId = this.breakAnchorId();
-        this.lastBreakAnchorId = anchorId;
-        const eligibility = breakEligibility(this.plugin.state, anchorId, this.plugin.settings);
+        const eligibility = immediateBreakEligibility(this.plugin.state, this.plugin.settings, Date.now());
+        const signature = [
+            eligibility.allowed,
+            eligibility.lowerNeededSec,
+            eligibility.upperNeededSec,
+            this.plugin.settings.shortBreakMin,
+            this.plugin.settings.longBreakMin,
+        ].join('|');
+        if (signature === this.lastBreakSignature) return;
+        this.lastBreakSignature = signature;
         for (const btn of Array.from(this.contentEl.querySelectorAll<HTMLElement>('.ft-mini-short-break'))) {
-            this.syncBreakButton(btn, tt('Insert short break after the selected block, or at the end'), eligibility);
+            this.syncBreakButton(btn, this.breakAllowedTip('shortBreak'), eligibility);
         }
         for (const btn of Array.from(this.contentEl.querySelectorAll<HTMLElement>('.ft-mini-long-break'))) {
-            this.syncBreakButton(btn, tt('Insert long break after the selected block, or at the end'), eligibility);
+            this.syncBreakButton(btn, this.breakAllowedTip('longBreak'), eligibility);
         }
     }
 
@@ -566,17 +573,22 @@ export class FakeTimeView extends ItemView {
         eligibility: BreakEligibility,
     ): void {
         this.syncBreakButton(btn, allowedTip, eligibility);
-        this.lastBreakAnchorId = this.breakAnchorId();
+        this.lastBreakSignature = [
+            eligibility.allowed,
+            eligibility.lowerNeededSec,
+            eligibility.upperNeededSec,
+            this.plugin.settings.shortBreakMin,
+            this.plugin.settings.longBreakMin,
+        ].join('|');
         if (this.breakButtonsBound.has(btn)) return;
         this.breakButtonsBound.add(btn);
         btn.addEventListener('click', () => {
-            const anchorId = this.breakAnchorId();
-            const check = breakEligibility(this.plugin.state, anchorId, this.plugin.settings);
+            const check = immediateBreakEligibility(this.plugin.state, this.plugin.settings, Date.now());
             if (!check.allowed) {
                 new Notice(this.breakBlockedTip(check).join(' · '));
                 return;
             }
-            void this.plugin.insertBreakAtSelection(kind, anchorId);
+            void this.plugin.startBreakNow(kind);
         });
     }
 
@@ -596,8 +608,7 @@ export class FakeTimeView extends ItemView {
 
         palette.createSpan({ cls: 'ft-palette-divider' });
 
-        const anchorId = this.breakAnchorId();
-        const eligibility = breakEligibility(this.plugin.state, anchorId, settings);
+        const eligibility = immediateBreakEligibility(this.plugin.state, settings, Date.now());
         const shortBreak = palette.createEl('button', {
             cls: 'ft-palette-block ft-mini-break ft-mini-short-break',
         });
@@ -608,7 +619,7 @@ export class FakeTimeView extends ItemView {
         this.applyBreakAvailability(
             shortBreak,
             'shortBreak',
-            tt('Insert short break after the selected block, or at the end'),
+            this.breakAllowedTip('shortBreak'),
             eligibility,
         );
 
@@ -622,7 +633,7 @@ export class FakeTimeView extends ItemView {
         this.applyBreakAvailability(
             longBreak,
             'longBreak',
-            tt('Insert long break after the selected block, or at the end'),
+            this.breakAllowedTip('longBreak'),
             eligibility,
         );
     }
@@ -731,7 +742,7 @@ export class FakeTimeView extends ItemView {
         mini.draggable = true;
         mini.setCssStyles({ borderLeftColor: color });
         mini.setCssProps({ '--ft-qcolor': color });
-        const presetTip = ttf('Click to add to {quadrant}; drag to another quadrant to add there, or drag to the tower to reserve', {
+        const presetTip = ttf('Click to add a numbered block to {quadrant} today (auto-numbers, compacts on delete); drag to another quadrant or the tower', {
             quadrant: quadrantLabel(quadrant),
         });
         mini.setAttr('data-tip', presetTip);
@@ -1451,7 +1462,7 @@ export class FakeTimeView extends ItemView {
         }
 
         if (this.live.detail) this.renderDetail(this.live.detail, schedule, summary, settings);
-        if (this.breakAnchorId() !== this.lastBreakAnchorId) this.refreshBreakButtons();
+        this.refreshBreakButtons();
 
         if (settings.autoFollowNow) {
             const intervalMs = Math.max(1, settings.autoFollowIntervalMin || 5) * 60000;

@@ -1,4 +1,4 @@
-import { ItemView, WorkspaceLeaf, moment, setTooltip } from 'obsidian';
+import { ItemView, WorkspaceLeaf, setTooltip } from 'obsidian';
 import type FakeTimePlugin from '../main';
 import { achievementStats, lastNDays, type DayBar } from './engine';
 import {
@@ -6,6 +6,7 @@ import {
     computeSchedule,
     currentElapsedSec,
     formatClock,
+    formatDayLabel,
     formatShortDuration,
     percentageBreakdown,
     standardTargetScore,
@@ -17,11 +18,8 @@ import { isChinese, quadrantLabel, tt, ttf } from './i18n';
 export const STATS_VIEW_TYPE = 'faketime-stats';
 
 function dateLabel(dateKey: string, isToday: boolean): string {
-    const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateKey);
-    if (!match) return dateKey;
-    const date = moment(`${dateKey}T12:00:00`);
-    const text = date.isValid() ? date.format(isChinese() ? 'M月D日 ddd' : 'MMM D, ddd') : `${Number(match[2])}/${Number(match[3])}`;
-    return isToday ? `${tt('Today')} · ${text}` : text;
+    const prefix = isToday ? `${tt('Today')} · ` : '';
+    return `${prefix}${formatDayLabel(dateKey, isChinese())}`;
 }
 
 function barTooltip(bar: DayBar, settings: FakeTimePlugin['settings']): string {
