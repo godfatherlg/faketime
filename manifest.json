@@ -1,8 +1,8 @@
 {
 	"id": "faketime",
 	"name": "faketime",
-	"version": "0.2.1",
-	"minAppVersion": "1.13.0",
+	"version": "0.3.0",
+	"minAppVersion": "1.13.1",
 	"description": "A building-block time planner: stack what you actually did, line up what is next in four priority quadrants, and see when today will be done.",
 	"author": "godfatherlg",
 	"authorUrl": "https://github.com/godfatherlg",

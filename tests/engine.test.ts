@@ -7,12 +7,22 @@ import {
     breakEligibility,
     completeCurrent,
     createEmptyState,
+    deferCurrent,
     extendCurrent,
+    handleSuspendGap,
     insertBreak,
     lastNDays,
     movePlanned,
+    movePoolItem,
     pauseCurrent,
+    placePoolItem,
+    pruneHistoryDetails,
+    removePoolBlock,
     removePreset,
+    resumeCurrentAfterLoad,
+    snapshotCurrent,
+    acceptCarryOver,
+    updatePlannedBreakDuration,
     returnPlannedToPool,
     schedulePoolBlock,
     setPlannedOrder,
@@ -21,12 +31,12 @@ import {
     updatePoolBlock,
     updatePreset,
 } from '../src/engine';
-import { createDefaultSettings, normalizePluginData } from '../src/storage';
+import { createDefaultSettings, isBackupData, normalizePluginData } from '../src/storage';
 import type { DayBar } from '../src/engine';
-import { computeSchedule, doneShadowRatio, formatClock, standardTargetScore, summarizeDoneBlocks } from '../src/timing';
+import { computeSchedule, contrastTextColor, doneShadowRatio, formatShortDuration, formatClock, percentageBreakdown, standardTargetScore, summarizeDoneBlocks } from '../src/timing';
 import { exportStateToMarkdown } from '../src/exportHook';
-
-const MIN = 60 * 1000;
+import { buildDayJournalSection, JOURNAL_END, JOURNAL_START, upsertManagedSection } from '../src/journal';
+import type { DayRecord, TowerBlock } from '../src/types';
 
 function at(hour: number, minute = 0, day = 23): number {
     return new Date(2026, 11, day, hour, minute, 0, 0).getTime();
@@ -280,7 +290,7 @@ describe('day history and stats', () => {
         schedulePoolBlock(state, plannedTask.id);
         const leftover = addPoolBlock(state, { title: '整理笔记', minutes: 30, quadrant: 'q1' });
         startPoolBlock(state, leftover.id, at(23, 50));
-        // 00:05 next day: 写周报 did 10m, 整理笔记 did 15m (15m left in q1).
+        // 00:05 next day: freeze 整理笔记 at midnight 00:00 -> only 10m belongs to Dec 23.
         const rolloverNow = at(0, 5, 24);
         expect(archiveIfNeeded(state, settings, rolloverNow)).toBe(true);
         expect(state.dayKey).toBe('2026-12-24');
@@ -288,13 +298,17 @@ describe('day history and stats', () => {
         expect(state.history).toHaveLength(1);
         const record = state.history[0];
         expect(record.date).toBe('2026-12-23');
-        expect(record.focusSec).toBe(25 * 60); // 10m 写周报 + 15m 整理笔记
-        expect(record.score).toBeCloseTo(10 * 0.9 + 15 * 1.0);
+        expect(record.focusSec).toBe(20 * 60); // 10m 写周报 + 10m 整理笔记 before midnight
+        expect(record.score).toBeCloseTo(10 * 0.9 + 10 * 1.0);
         expect(record.mixedColor).not.toBeNull();
-        // Midnight clears the whole board: reserved blocks and paused
-        // remainders are pulled away with the finished day.
+        // Midnight clears the board, but offers unfinished work for explicit carry-over.
         expect(state.pool).toHaveLength(0);
         expect(state.tower).toHaveLength(0);
+        // Includes 写周报's earlier paused remainder (20m planned - 10m done), plus current remainder and reservation.
+        expect(state.carryOver?.items.map((item) => item.title).sort()).toEqual(['写周报', '明日计划', '整理笔记'].sort());
+        expect(acceptCarryOver(state)).toBe(3);
+        expect(state.pool).toHaveLength(3);
+        expect(state.carryOver).toBeUndefined();
         expect(state.history[0].blocks.every((block) => block.status === 'done')).toBe(true);
 
         // Today: finish another q1 block; the bar is computed live.
@@ -356,7 +370,6 @@ describe('achievement stats', () => {
         breakSec: 0,
         score,
         quadrantSec: { q1: 0, q2: score * 60, q3: 0, q4: 0 },
-        blockCount: 1,
         mixedColor: null,
     });
 
@@ -379,7 +392,7 @@ describe('achievement stats', () => {
 });
 
 describe('storage normalization', () => {
-    it('migrates missing values, clamps bad numbers and freezes current running time', () => {
+    it('migrates missing values, clamps bad numbers and preserves running timestamps', () => {
         const now = at(9);
         const data = normalizePluginData({
             settings: {
@@ -455,10 +468,10 @@ describe('storage normalization', () => {
         expect(normalized.settings.autoBreakAfterComplete).toBe(true);
         expect(normalized.settings.sidebarView).toBe(true);
         expect(normalized.settings.presets[0].quadrant).toBe('q4');
-        expect(data.state.tower[0].runningSince).toBe(now);
+        expect(data.state.tower[0].runningSince).toBe(1);
         expect(data.state.tower[0].elapsedSec).toBe(120);
         expect(data.state.pool[0].quadrant).toBe('q1');
-        expect(data.state.pool[0].remainingSec).toBe(30);
+        expect(data.state.pool[0].remainingSec).toBe(1);
     });
 
     it('returns sane defaults for an empty data file', () => {
@@ -479,7 +492,8 @@ describe('export hook', () => {
         const planned = addPoolBlock(state, { title: '整理笔记', minutes: 40, quadrant: 'q1' });
         schedulePoolBlock(state, planned.id);
         const breakBlock = addPoolBlock(state, { title: '休息', minutes: 5, quadrant: 'q1' });
-        removePoolBlockAndInsertBreak(state);
+        removePoolBlock(state, breakBlock.id);
+        insertBreak(state, 'shortBreak', null, createDefaultSettings());
         const md = exportStateToMarkdown(state);
         expect(md).toContain('# 2026-12-23');
         expect(md).toContain('- [x] 写周报 · 25m · Important, not urgent');
@@ -489,17 +503,308 @@ describe('export hook', () => {
     });
 });
 
-/** Helper kept at the bottom to make the export test intent obvious. */
-function removePoolBlockAndInsertBreak(state: ReturnType<typeof createEmptyState>): void {
-    state.pool = state.pool.filter((block) => block.title !== '休息');
-    const settings = createDefaultSettings();
-    insertBreak(state, 'shortBreak', null, settings);
-}
 
 describe('time formatting helpers', () => {
     it('formats clocks and shadow ratios safely', () => {
         expect(formatClock(at(14, 5))).toBe('14:05');
         expect(doneShadowRatio(0, 0)).toBe(0);
         expect(doneShadowRatio(60, 0)).toBe(1);
+    });
+});
+
+describe('time safety: sleep, restart and midnight', () => {
+    it('cuts active work at last tick on a long sleep and resumes only remaining focus', () => {
+        const state = createEmptyState(at(9));
+        const task = addPoolBlock(state, { title: '方案', minutes: 25, quadrant: 'q2' });
+        startPoolBlock(state, task.id, at(9));
+        const sleepStart = at(9, 10);
+        const wake = at(11, 10);
+        expect(handleSuspendGap(state, wake, sleepStart, 120)).toBe(true);
+        const done = state.tower.filter((block) => block.status === 'done');
+        expect(done).toHaveLength(1);
+        expect(done[0].startedAt).toBe(at(9));
+        expect(done[0].endedAt).toBe(sleepStart);
+        expect(done[0].actualSec).toBe(600);
+        const current = state.tower.find((block) => block.status === 'current');
+        expect(current?.runningSince).toBe(wake);
+        expect(current?.plannedSec).toBe(15 * 60);
+        // Two minutes after wake, only 2 minutes are counted (not the 2-hour sleep).
+        expect(current ? currentElapsed(current, wake + 120 * 1000) : 0).toBe(120);
+    });
+
+    it('banks pre-close work at real timestamps on reload and resumes remaining time at now', () => {
+        const settings = createDefaultSettings();
+        const state = createEmptyState(at(9));
+        const task = addPoolBlock(state, { title: '报告', minutes: 25, quadrant: 'q2', noteLink: 'Projects/Report.md' });
+        startPoolBlock(state, task.id, at(9));
+        snapshotCurrent(state, at(9, 20));
+        const saved = JSON.parse(JSON.stringify({ version: 1, settings, state })) as Record<string, unknown>;
+        const loaded = normalizePluginData(saved, at(12)).state;
+        expect(resumeCurrentAfterLoad(loaded, at(12))).toBe(true);
+        const done = loaded.tower.filter((block) => block.status === 'done');
+        expect(done).toHaveLength(1);
+        expect(done[0].startedAt).toBe(at(9));
+        expect(done[0].endedAt).toBe(at(9, 20));
+        expect(done[0].actualSec).toBe(1200);
+        expect(done[0].noteLink).toBe('Projects/Report.md');
+        const current = loaded.tower.find((block) => block.status === 'current');
+        expect(current?.runningSince).toBe(at(12));
+        expect(current?.plannedSec).toBe(5 * 60);
+        // Finishing at 12:05 records 12:00–12:05, not a compressed false range.
+        completeCurrent(loaded, at(12, 5));
+        const allDone = loaded.tower.filter((block) => block.status === 'done');
+        expect(allDone[1].startedAt).toBe(at(12));
+        expect(allDone[1].endedAt).toBe(at(12, 5));
+        expect(summarizeDoneBlocks(loaded.tower, settings).focusSec).toBe(25 * 60);
+    });
+
+    it('never wipes the board when the system clock moves backward', () => {
+        const settings = createDefaultSettings();
+        const state = createEmptyState(at(10, 0, 24));
+        addPoolBlock(state, { title: '保留我', minutes: 20, quadrant: 'q2' });
+        expect(archiveIfNeeded(state, settings, at(10, 0, 23))).toBe(false);
+        expect(state.pool).toHaveLength(1);
+        expect(state.dayKey).toBe('2026-12-24');
+    });
+});
+
+function currentElapsed(block: TowerBlock, now: number): number {
+    return (block.elapsedSec ?? 0) + ((now - (block.runningSince ?? now)) / 1000);
+}
+
+describe('persistence safety and normalization', () => {
+    it('rejects non-backup shapes and impossible dates before import can wipe data', () => {
+        expect(isBackupData({})).toBe(false);
+        expect(isBackupData([])).toBe(false);
+        expect(isBackupData({ version: 2, settings: {}, state: {} })).toBe(false);
+        expect(isBackupData({ version: 1, settings: {}, state: { dayKey: '2026-02-30', tower: [], pool: [], history: [] } })).toBe(false);
+        expect(isBackupData({ version: 1, settings: {}, state: { dayKey: '2026-12-23', tower: [], pool: [], history: [] } })).toBe(true);
+    });
+
+    it('normalizes losslessly: surplus current, duplicate IDs and untitled items are preserved', () => {
+        const data = normalizePluginData({
+            state: {
+                dayKey: '2026-12-23',
+                tower: [
+                    { id: 'dup', title: '', kind: 'focus', plannedSec: 600, status: 'current', elapsedSec: 60, runningSince: at(8) },
+                    { id: 'dup', title: '第二个运行块', kind: 'focus', plannedSec: 900, status: 'current', elapsedSec: 60 },
+                    { id: 'dup', title: '预留', kind: 'focus', plannedSec: 600, status: 'planned' },
+                ],
+                pool: [{ id: 'dup', title: '池1', quadrant: 'q1', remainingSec: 20 }, { title: '', quadrant: 'q2', remainingSec: 600 }],
+                history: [
+                    { date: 'bad-date', score: 999 },
+                    { date: '2026-12-20', blocks: [{ title: 'A', kind: 'focus', plannedSec: 60, status: 'current', actualSec: 120 }], score: 0 },
+                    { date: '2026-12-20', blocks: [{ title: 'B', kind: 'focus', plannedSec: 60, status: 'planned', actualSec: 60 }], score: 0 },
+                ],
+            },
+        }, at(9));
+        const currents = data.state.tower.filter((block) => block.status === 'current');
+        const planned = data.state.tower.filter((block) => block.status === 'planned');
+        expect(currents).toHaveLength(1);
+        expect(planned).toHaveLength(2); // extra current converted to planned instead of dropped
+        expect(data.state.pool).toHaveLength(2);
+        expect(data.state.pool[1].title).toBe('Untitled');
+        const ids = [...data.state.tower.map((b) => b.id), ...data.state.pool.map((b) => b.id)];
+        expect(new Set(ids).size).toBe(ids.length);
+        expect(data.state.history).toHaveLength(1);
+        expect(data.state.history[0].date).toBe('2026-12-20');
+        expect(data.state.history[0].blocks.every((b) => b.status === 'done')).toBe(true);
+    });
+
+    it('keeps standardHours half-hour rounding consistent across save and reload', () => {
+        const data = normalizePluginData({ settings: { standardHours: 8.25 } }, at(9));
+        expect(data.settings.standardHours).toBe(8.5);
+        expect(data.settings.standardHours).toBe(normalizePluginData({ settings: data.settings }, at(9)).settings.standardHours);
+        expect(data.settings.doneColorMode).toBe('blend');
+        expect(data.settings.timelineWindow).toBe('active');
+        expect(data.settings.journalFolder).toBe('faketime');
+    });
+
+    it('trims only block details older than 400 entries, keeping daily totals', () => {
+        const records: DayRecord[] = [];
+        for (let i = 0; i < 405; i++) {
+            const d = new Date(2025, 0, 1 + i, 12, 0, 0, 0);
+            const key = dateKeyLocal(d);
+            records.push({
+                date: key,
+                blocks: [{ id: 'b' + i, title: 'T', kind: 'focus', quadrant: 'q2', plannedSec: 600, actualSec: 600, status: 'done' }],
+                focusSec: 600,
+                breakSec: 0,
+                score: 9,
+                quadrantSec: { q1: 0, q2: 600, q3: 0, q4: 0 },
+                mixedColor: '#e09a3e',
+            });
+        }
+        const pruned = pruneHistoryDetails(records);
+        expect(pruned).toHaveLength(405);
+        expect(pruned[0].blocks).toHaveLength(0);
+        expect(pruned[0].detailPruned).toBe(true);
+        expect(pruned[0].score).toBe(9);
+        expect(pruned[404].blocks).toHaveLength(1);
+    });
+});
+
+function dateKeyLocal(d: Date): string {
+    const p = (n: number) => String(n).padStart(2, '0');
+    return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate());
+}
+
+describe('pool reorder, defer and break edge cases', () => {
+    it('reorders and moves pool cards across quadrants without losing any', () => {
+        const state = createEmptyState(at(9));
+        const a = addPoolBlock(state, { title: 'A', minutes: 10, quadrant: 'q1' });
+        const b = addPoolBlock(state, { title: 'B', minutes: 10, quadrant: 'q1' });
+        const c = addPoolBlock(state, { title: 'C', minutes: 10, quadrant: 'q2' });
+        expect(movePoolItem(state, b.id, -1)).toBe(true);
+        expect(state.pool.filter((x) => x.quadrant === 'q1').map((x) => x.title)).toEqual(['B', 'A']);
+        expect(movePoolItem(state, b.id, -1)).toBe(false); // B is already first in q1
+        expect(placePoolItem(state, c.id, 'q1', a.id)).toBe(true);
+        expect(state.pool.filter((x) => x.quadrant === 'q1').map((x) => x.title)).toEqual(['B', 'C', 'A']);
+        expect(state.pool).toHaveLength(3);
+    });
+
+    it('setPlannedOrder ignores duplicate/unknown ids and keeps every planned block once', () => {
+        const state = createEmptyState(at(9));
+        const a = schedulePoolBlock(state, addPoolBlock(state, { title: 'A', minutes: 10, quadrant: 'q1' }).id)!;
+        const b = schedulePoolBlock(state, addPoolBlock(state, { title: 'B', minutes: 10, quadrant: 'q1' }).id)!;
+        setPlannedOrder(state, [b.id, b.id, 'nope', a.id, a.id]);
+        expect(state.tower.filter((x) => x.status === 'planned').map((x) => x.title)).toEqual(['B', 'A']);
+    });
+
+    it('pause of a sub-second break still reports hadCurrent and removes current', () => {
+        const settings = createDefaultSettings();
+        const state = createEmptyState(at(9));
+        const br = insertBreak(state, 'shortBreak', null, settings)!;
+        startTowerBlock(state, br.id, at(9));
+        const result = pauseCurrent(state, at(9) + 200);
+        expect(result.hadCurrent).toBe(true);
+        expect(result.done).toBeNull();
+        expect(result.plannedRemainder).toBeNull();
+        expect(state.tower.some((block) => block.status === 'current')).toBe(false);
+    });
+
+    it('deferCurrent locks elapsed time and puts an overtime continuation at the END of queue', () => {
+        const state = createEmptyState(at(9));
+        const task = addPoolBlock(state, { title: '超时任务', minutes: 20, quadrant: 'q1' });
+        const queued = schedulePoolBlock(state, addPoolBlock(state, { title: '后排任务', minutes: 10, quadrant: 'q2' }).id)!;
+        startPoolBlock(state, task.id, at(9));
+        const result = deferCurrent(state, at(9, 25), 15 * 60);
+        expect(result.done?.actualSec).toBe(25 * 60);
+        expect(result.deferred?.title).toBe('超时任务');
+        expect(result.deferred?.plannedSec).toBe(15 * 60); // fallback estimate for overtime
+        const planned = state.tower.filter((block) => block.status === 'planned');
+        expect(planned[0].id).toBe(queued.id);
+        expect(planned[planned.length - 1].id).toBe(result.deferred?.id);
+        expect(summarizeDoneBlocks(state.tower, createDefaultSettings()).focusSec).toBe(25 * 60);
+    });
+
+    it('extendCurrent stacks repeated +5m clicks instead of resetting to 5m', () => {
+        const state = createEmptyState(at(9));
+        const task = addPoolBlock(state, { title: '专注', minutes: 25, quadrant: 'q2' });
+        startPoolBlock(state, task.id, at(9));
+        const t = at(9, 26); // already overtime by 1m
+        extendCurrent(state, 300, t);
+        extendCurrent(state, 300, t);
+        expect(currentElapsed(state.tower.find((b) => b.status === 'current')!, t)).toBe(26 * 60);
+        const current = state.tower.find((b) => b.status === 'current')!;
+        expect(current.plannedSec - 26 * 60).toBe(10 * 60); // 10 minutes remaining after two clicks
+    });
+
+    it('retimes one planned break and refuses to drop breaks into quadrants', () => {
+        const settings = createDefaultSettings();
+        const state = createEmptyState(at(9));
+        const br = insertBreak(state, 'shortBreak', null, settings)!;
+        expect(updatePlannedBreakDuration(state, br.id, 12)).toBe(true);
+        expect(br.plannedSec).toBe(12 * 60);
+        expect(returnPlannedToPool(state, br.id, 'q1')).toBe(false);
+        expect(state.tower.some((block) => block.id === br.id)).toBe(true);
+    });
+
+    it('reports both lower and upper deficits when both break-spacing sides fail', () => {
+        const settings = createDefaultSettings();
+        settings.breakCooldownEnabled = false;
+        const state = createEmptyState(at(9));
+        insertBreak(state, 'shortBreak', null, settings);
+        const fA = schedulePoolBlock(state, addPoolBlock(state, { title: 'A', minutes: 5, quadrant: 'q2' }).id)!;
+        const fB = schedulePoolBlock(state, addPoolBlock(state, { title: 'B', minutes: 10, quadrant: 'q2' }).id)!;
+        insertBreak(state, 'shortBreak', fB.id, settings);
+        settings.breakCooldownEnabled = true;
+        settings.breakCooldownMin = 20;
+        const check = breakEligibility(state, fA.id, settings);
+        expect(check.allowed).toBe(false);
+        expect(check.lowerNeededSec).toBe(15 * 60);
+        expect(check.upperNeededSec).toBe(10 * 60);
+    });
+});
+
+describe('history range, consistent settings and stats helpers', () => {
+    it('supports streaks longer than 90 days without a 90-bar cap', () => {
+        const settings = createDefaultSettings();
+        const state = createEmptyState(at(12, 0, 24));
+        for (let offset = 120; offset >= 1; offset--) {
+            const d = new Date(2026, 11, 24, 12, 0, 0, 0);
+            d.setDate(d.getDate() - offset);
+            state.history.push({
+                date: dateKeyLocal(d),
+                blocks: [],
+                detailPruned: true,
+                focusSec: 500 * 60,
+                breakSec: 0,
+                score: 500,
+                quadrantSec: { q1: 0, q2: 500 * 60, q3: 0, q4: 0 },
+                mixedColor: '#e09a3e',
+            });
+        }
+        const bars = lastNDays(state, settings, at(12, 0, 24), 125);
+        expect(bars).toHaveLength(125);
+        expect(achievementStats(bars, 432).streak).toBe(120);
+        expect(lastNDays(state, settings, at(12, 0, 24), 0)).toHaveLength(1);
+    });
+
+    it('recomputes historical bars from blocks with current scores/colors so details match', () => {
+        const settings = createDefaultSettings();
+        const state = createEmptyState(at(10, 0, 23));
+        const task = addPoolBlock(state, { title: 'Q2工作', minutes: 10, quadrant: 'q2' });
+        startPoolBlock(state, task.id, at(9));
+        completeCurrent(state, at(9, 10));
+        archiveIfNeeded(state, settings, at(10, 0, 24));
+        expect(state.history[0].score).toBeCloseTo(9);
+        settings.scores.q2 = 2;
+        settings.colors.q2 = '#123456';
+        const bars = lastNDays(state, settings, at(10, 0, 24), 7);
+        const yest = bars.find((bar) => bar.date === '2026-12-23')!;
+        expect(yest.score).toBeCloseTo(20);
+        expect(yest.mixedColor).toBe('#123456');
+    });
+
+    it('uses WCAG contrast and exact 100% rounded breakdowns', () => {
+        expect(contrastTextColor('#7b7fd4')).toBe('#1f2328');
+        expect(percentageBreakdown([1, 1, 1]).reduce((a, b) => a + b, 0)).toBe(100);
+        expect(percentageBreakdown([0, 0])).toEqual([0, 0]);
+        expect(formatShortDuration(59.6)).toBe('1m');
+    });
+});
+
+describe('journal Markdown writer (pure)', () => {
+    it('builds localized summary/timeline/backlog and updates only managed markers', () => {
+        const settings = createDefaultSettings();
+        const state = createEmptyState(at(9));
+        const task = addPoolBlock(state, { title: '写\n方案', minutes: 20, quadrant: 'q2', noteLink: 'Projects/Plan.md' });
+        startPoolBlock(state, task.id, at(9));
+        completeCurrent(state, at(9, 20));
+        addPoolBlock(state, { title: '剩余待办', minutes: 15, quadrant: 'q1' });
+        const section = buildDayJournalSection('2026-12-23', state.tower, state.pool, settings, true, at(10));
+        expect(section).toContain('今日得分');
+        expect(section).toContain('Projects/Plan.md');
+        expect(section).toContain('剩余待办');
+        const initial = upsertManagedSection(null, '2026-12-23', section);
+        expect(initial.startsWith('# 2026-12-23')).toBe(true);
+        const userNote = '# 2026-12-23\n\n我的日记第一段。\n';
+        const appended = upsertManagedSection(userNote, '2026-12-23', section);
+        expect(appended).toContain('我的日记第一段。');
+        const replaced = upsertManagedSection(appended, '2026-12-23', section + '\n\n新增一行');
+        expect(replaced).toContain('新增一行');
+        expect(replaced.split(JOURNAL_START)).toHaveLength(2);
+        expect(replaced.split(JOURNAL_END)).toHaveLength(2);
     });
 });

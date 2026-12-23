@@ -9,7 +9,6 @@
     container-type: inline-size;
     container-name: faketime;
     height: 100%;
-    --ft-done-color: #9aa0a6;
 }
 
 .ft-root {
@@ -136,12 +135,8 @@
     background: var(--background-primary);
 }
 
-.ft-preset-mini {
-    border-left-color: var(--interactive-accent);
-}
-
 .ft-mini-break {
-    border-left-color: #8c9ba8;
+    border-left-color: #6b8f9e;
 }
 
 .ft-palette-title {
@@ -265,6 +260,7 @@
     display: flex;
     gap: 6px;
     align-items: center;
+    flex-wrap: wrap;
 }
 
 .ft-current-card.is-overtime {
@@ -651,16 +647,40 @@
 }
 
 .ft-icon-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 24px;
+    min-height: 24px;
     border: 1px solid transparent;
     background: transparent;
     color: var(--text-muted);
     cursor: pointer;
-    padding: 1px 5px;
+    padding: 2px 5px;
     border-radius: 4px;
     font-size: 0.82em;
-    line-height: 1.4;
+    line-height: 1.2;
     height: auto;
     box-shadow: none;
+}
+
+.ft-icon-btn:disabled {
+    opacity: 0.32;
+    cursor: default;
+}
+
+.ft-icon-btn svg,
+.ft-palette-icon svg,
+.ft-block-icon svg {
+    width: 1em;
+    height: 1em;
+    display: block;
+}
+
+.ft-palette-icon {
+    display: inline-flex;
+    align-items: center;
+    font-size: 0.95em;
 }
 
 .ft-icon-btn:hover {
@@ -762,10 +782,10 @@
 .ft-hour-label {
     position: absolute;
     left: 0;
-    width: 40px;
+    width: 38px;
     text-align: right;
     transform: translateY(-50%);
-    font-size: 0.62em;
+    font-size: 0.72em;
     color: var(--text-faint);
     font-variant-numeric: tabular-nums;
     pointer-events: none;
@@ -816,16 +836,22 @@
 
 .ft-now-label {
     position: absolute;
-    right: 2px;
-    top: 2px;
-    padding: 0 4px;
-    border-radius: 3px;
-    background: var(--background-primary);
-    color: var(--interactive-accent);
-    font-size: 0.66em;
+    left: -38px;
+    right: auto;
+    top: -8px;
+    width: 36px;
+    box-sizing: border-box;
+    padding: 1px 1px;
+    border-radius: 4px;
+    background: var(--interactive-accent);
+    color: var(--text-on-accent);
+    text-align: center;
+    font-size: 0.68em;
     font-weight: 700;
     font-variant-numeric: tabular-nums;
+    line-height: 1.3;
     white-space: nowrap;
+    z-index: 5;
 }
 
 .ft-insert-line {
@@ -858,9 +884,12 @@
     transition: box-shadow 0.12s ease, filter 0.12s ease, opacity 0.12s ease;
 }
 
-.ft-block.ft-current,
 .ft-block.ft-planned {
     cursor: grab;
+}
+
+.ft-block.ft-current {
+    cursor: pointer;
 }
 
 .ft-block.ft-done {
@@ -1012,8 +1041,9 @@
     font-size: 0.78em;
 }
 
-.ft-block.is-compact .ft-block-actions {
-    transform: translateY(-50%) scale(0.86);
+.ft-block.is-compact .ft-block-actions,
+.ft-block.is-tiny .ft-block-actions {
+    display: none;
 }
 
 .ft-block.is-tiny .ft-block-badge {
@@ -1024,9 +1054,7 @@
     font-size: 0.62em;
 }
 
-.ft-block.is-tiny .ft-block-actions {
-    transform: translateY(-50%) scale(0.78);
-}
+
 
 .ft-block.is-slab {
     padding: 0;
@@ -1149,6 +1177,7 @@
 }
 
 .ft-drop-planned {
+    display: none;
     flex-shrink: 0;
     margin-top: 5px;
     padding: 5px;
@@ -1215,8 +1244,20 @@
 
 .faketime-preset-row {
     display: flex;
+    flex-wrap: wrap;
     gap: 6px;
     align-items: center;
+}
+
+.faketime-preset-mins-wrap {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+}
+
+.faketime-preset-unit {
+    color: var(--text-muted);
+    font-size: 0.78em;
 }
 
 .faketime-preset-row input.faketime-preset-title {
@@ -1231,6 +1272,7 @@
 
 .faketime-preset-add {
     display: flex;
+    flex-wrap: wrap;
     gap: 6px;
     align-items: center;
     margin-top: 8px;
@@ -1267,7 +1309,6 @@
     50% { box-shadow: 0 0 0 4px var(--interactive-accent); }
 }
 
-/* responsive tweaks for the timeline & meter, inserted before narrow queries */
 
 /* -------------------------------------------------------------- tooltip */
 
@@ -1313,10 +1354,25 @@
 /* ---------------------------------------------------------------- stats */
 
 .faketime-stats-view {
-    max-width: 940px;
-    margin: 0 auto;
+    width: 100%;
     padding: 20px 24px 32px;
     box-sizing: border-box;
+    overflow-y: auto;
+}
+
+.ft-stats-inner {
+    max-width: 940px;
+    margin: 0 auto;
+}
+
+.faketime-stats-view.has-rendered .ft-bar-fill {
+    transition: none;
+}
+
+.ft-bar-col:focus-visible {
+    outline: 2px solid var(--interactive-accent);
+    outline-offset: 3px;
+    border-radius: 4px;
 }
 
 .ft-stats-header {
@@ -1682,13 +1738,6 @@
 
 /* -------------------------------------------------------------- settings */
 
-.faketime-settings-note {
-    margin-top: 8px;
-    font-size: 0.85em;
-    color: var(--text-muted);
-    line-height: 1.5;
-}
-
 .faketime-whats-new-list li {
     margin-bottom: 6px;
     line-height: 1.5;
@@ -1767,10 +1816,21 @@
         display: none;
     }
 
+    .ft-root {
+        overscroll-behavior: auto;
+    }
+
     .ft-quadrant {
         flex: none;
         min-height: 110px;
-        max-height: 230px;
+        max-height: none;
+    }
+
+    .ft-quadrant-list,
+    .ft-preset-shelf {
+        max-height: none;
+        overflow-y: visible;
+        overscroll-behavior: auto;
     }
 
     .ft-drop-planned {
@@ -1788,7 +1848,7 @@
     }
 
     .ft-preset-shelf {
-        width: 72px;
+        width: 78px;
         padding: 5px 4px;
     }
 }
@@ -1840,7 +1900,11 @@
 
     .ft-quadrant {
         min-height: 100px;
-        max-height: 210px;
+        max-height: none;
+    }
+
+    .ft-quadrant-body {
+        flex-direction: column;
     }
 
     .ft-summary-row {
@@ -1856,11 +1920,107 @@
     }
 
     .ft-preset-shelf {
-        width: 64px;
+        width: 100%;
+        box-sizing: border-box;
+        border-left: none;
+        border-top: 1px solid var(--background-modifier-border);
+        flex-direction: row;
+        flex-wrap: wrap;
     }
 
     .ft-shelf-preset {
-        font-size: 0.62em;
-        padding: 2px 4px;
+        flex: 1 1 110px;
+        font-size: 0.76em;
+        padding: 3px 6px;
+    }
+}
+
+/* ------------------------------------------------------------ carry-over, links & accessibility */
+.ft-carryover-banner {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px 14px;
+    padding: 8px 12px;
+    border: 1px solid var(--background-modifier-border);
+    border-left: 4px solid var(--interactive-accent);
+    border-radius: 8px;
+    background: var(--background-secondary);
+    font-size: 0.86em;
+}
+
+.ft-carryover-text {
+    font-weight: 600;
+}
+
+.ft-carryover-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+
+.ft-pool-card.is-drop-before {
+    box-shadow: 0 -2px 0 var(--interactive-accent);
+}
+
+.ft-pool-card.is-drop-after {
+    box-shadow: 0 2px 0 var(--interactive-accent);
+}
+
+.faketime-view.is-dragging-active .ft-drop-planned {
+    display: block;
+}
+
+.ft-block.ft-break {
+    background-image: repeating-linear-gradient(
+        135deg,
+        rgba(255, 255, 255, 0.07) 0,
+        rgba(255, 255, 255, 0.07) 4px,
+        transparent 4px,
+        transparent 8px
+    );
+}
+
+.ft-pool-link {
+    margin-left: auto;
+    flex-shrink: 0;
+}
+
+.faketime-file-input {
+    display: none;
+}
+
+.faketime-view button:focus-visible,
+.faketime-stats-view button:focus-visible,
+.ft-block:focus-visible,
+.faketime-status-chip:focus-visible {
+    outline: 2px solid var(--interactive-accent);
+    outline-offset: 2px;
+}
+
+@media (hover: none) {
+    .ft-icon-btn {
+        min-width: 32px;
+        min-height: 32px;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .ft-tree-hub-halo {
+        animation: none;
+    }
+
+    .ft-block.ft-current.is-overtime,
+    .ft-current-card.is-overtime,
+    .ft-current-card.is-time-up,
+    .ft-block.is-time-up {
+        animation: none;
+    }
+
+    .ft-bar-fill,
+    .ft-current-progress-fill,
+    .ft-block-progress {
+        transition: none;
     }
 }

@@ -19,6 +19,16 @@ let versions = JSON.parse(readFileSync("versions.json", "utf8"));
 versions[targetVersion] = minAppVersion;
 writeFileSync("versions.json", JSON.stringify(versions, null, "\t"));
 
+// Keep the in-app What's New dialog keyed to the same version.
+try {
+    const whatsNewPath = "src/whatsNew.ts";
+    const text = readFileSync(whatsNewPath, "utf8");
+    writeFileSync(
+        whatsNewPath,
+        text.replace(/WHATS_NEW_VERSION\s*=\s*['"][^'"]+['"]/, `WHATS_NEW_VERSION = '${targetVersion}'`),
+    );
+} catch { /* whatsNew module optional for tooling-only bumps */ }
+
 // Keep each release-notes file to a single current-version block.
 for (const notesPath of ["RELEASE_NOTES.md", "RELEASE_NOTES.zh-CN.md"]) {
     if (!existsSync(notesPath)) continue;

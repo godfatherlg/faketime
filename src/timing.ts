@@ -7,6 +7,9 @@ export const DEFAULT_COLORS: Record<Quadrant, string> = {
     q4: '#8c9ba8',
 };
 
+export const DEFAULT_STANDARD_HOURS = 8;
+export const BREAK_COLOR = '#6b8f9e';
+
 /** Score per focused minute: important+urgent 1.0, important 0.9, urgent 0.4, neither 0.1. */
 export const DEFAULT_SCORES: Record<Quadrant, number> = {
     q1: 1.0,
@@ -36,8 +39,9 @@ export function formatClockRange(start: number, end: number): string {
 
 /** Short human duration for labels: `45s`, `25m`, `1h20m`. */
 export function formatShortDuration(sec: number): string {
-    const safe = Math.max(0, sec);
-    if (safe < 60) return `${Math.round(safe)}s`;
+    const safe = Number.isFinite(sec) ? Math.max(0, sec) : 0;
+    const roundedSeconds = Math.round(safe);
+    if (roundedSeconds < 60) return `${roundedSeconds}s`;
     const totalMinutes = Math.round(safe / 60);
     if (totalMinutes < 60) return `${totalMinutes}m`;
     const hours = Math.floor(totalMinutes / 60);
@@ -47,7 +51,7 @@ export function formatShortDuration(sec: number): string {
 
 /** Countdown text: `mm:ss`, or `h:mm:ss` past one hour. */
 export function formatTimer(sec: number): string {
-    const total = Math.max(0, Math.floor(sec));
+    const total = Number.isFinite(sec) ? Math.max(0, Math.floor(sec)) : 0;
     const hours = Math.floor(total / 3600);
     const minutes = Math.floor((total % 3600) / 60);
     const seconds = total % 60;
@@ -87,12 +91,40 @@ export function hexToRgba(hex: string, alpha: number): string {
     return `rgba(${rgb[0]}, ${rgb[1]}, ${rgb[2]}, ${a})`;
 }
 
-/** Readable foreground color (dark or light) for a background hex. */
+function relativeLuminance(rgb: [number, number, number]): number {
+    const channel = (value: number): number => {
+        const c = value / 255;
+        return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+    };
+    return 0.2126 * channel(rgb[0]) + 0.7152 * channel(rgb[1]) + 0.0722 * channel(rgb[2]);
+}
+
+/** Readable foreground color chosen by WCAG contrast ratio (dark vs white). */
 export function contrastTextColor(hex: string): string {
     const rgb = parseHexColor(hex);
     if (!rgb) return 'var(--text-on-accent)';
-    const luminance = (0.299 * rgb[0] + 0.587 * rgb[1] + 0.114 * rgb[2]) / 255;
-    return luminance > 0.62 ? '#1f2328' : '#ffffff';
+    const lum = relativeLuminance(rgb);
+    const darkLum = relativeLuminance([31, 35, 40]);
+    const contrastWhite = 1.05 / (lum + 0.05);
+    const contrastDark = (lum + 0.05) / (darkLum + 0.05);
+    return contrastDark >= contrastWhite ? '#1f2328' : '#ffffff';
+}
+
+/** Largest-remainder percentage rounding so displayed parts sum to exactly 100. */
+export function percentageBreakdown(values: number[]): number[] {
+    const cleaned = values.map((value) => (Number.isFinite(value) && value > 0 ? value : 0));
+    const total = cleaned.reduce((sum, value) => sum + value, 0);
+    if (total <= 0) return cleaned.map(() => 0);
+    const exact = cleaned.map((value) => (value / total) * 100);
+    const floors = exact.map((value) => Math.floor(value));
+    let remainder = 100 - floors.reduce((sum, value) => sum + value, 0);
+    const order = exact
+        .map((value, index) => ({ index, frac: value - Math.floor(value) }))
+        .sort((a, b) => b.frac - a.frac || a.index - b.index);
+    for (let i = 0; i < order.length && remainder > 0; i++, remainder--) {
+        floors[order[i].index]++;
+    }
+    return floors;
 }
 
 /** Weighted RGB blend. Returns null when there is no weight. */
@@ -171,7 +203,7 @@ export function summarizeDoneBlocks(blocks: TowerBlock[], settings: Settings): D
  */
 export function standardTargetScore(settings: Settings): number {
     const q2 = settings.scores.q2 ?? DEFAULT_SCORES.q2;
-    const hours = settings.standardHours > 0 ? settings.standardHours : 8;
+    const hours = settings.standardHours > 0 ? settings.standardHours : DEFAULT_STANDARD_HOURS;
     return hours * 60 * q2;
 }
 

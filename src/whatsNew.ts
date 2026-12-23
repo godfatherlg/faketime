@@ -12,7 +12,7 @@ import { WHATS_NEW_ZH_CN } from './whatsNew.zh-CN';
  * Obsidian language. Keep WHATS_NEW_VERSION in sync with manifest.json and
  * RELEASE_NOTES(.zh-CN).md whenever a release is cut.
  */
-export const WHATS_NEW_VERSION = '0.2.1';
+export const WHATS_NEW_VERSION = '0.3.0';
 
 export class WhatsNewModal extends Modal {
     constructor(app: App, private readonly version: string) {

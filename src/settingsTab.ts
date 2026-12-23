@@ -2,24 +2,23 @@ import {
     App,
     Notice,
     PluginSettingTab,
+    Setting,
     type SettingDefinitionItem,
 } from 'obsidian';
 import type FakeTimePlugin from '../main';
 import { QUADRANTS } from './types';
 import { DEFAULT_COLORS, DEFAULT_SCORES } from './timing';
-import { quadrantLabel, tt } from './i18n';
+import { quadrantLabel, tt, ttf } from './i18n';
 import { ImportDataModal } from './modals';
 
-const NUMBER_LIMITS: Record<string, { min: number; max: number; decimals: number }> = {
-    shortBreakMin: { min: 1, max: 120, decimals: 0 },
-    longBreakMin: { min: 1, max: 240, decimals: 0 },
-    breakCooldownMin: { min: 1, max: 720, decimals: 0 },
-    defaultFocusMin: { min: 1, max: 1440, decimals: 0 },
-    statsDays: { min: 1, max: 30, decimals: 0 },
-    standardHours: { min: 1, max: 24, decimals: 2 },
-    score: { min: 0, max: 5, decimals: 2 },
-    autoFollowIntervalMin: { min: 1, max: 120, decimals: 0 },
-    notifyVolume: { min: 0, max: 100, decimals: 0 },
+const NUMBER_LIMITS: Record<string, { min: number; max: number }> = {
+    shortBreakMin: { min: 1, max: 120 },
+    longBreakMin: { min: 1, max: 240 },
+    breakCooldownMin: { min: 1, max: 720 },
+    defaultFocusMin: { min: 1, max: 1440 },
+    statsDays: { min: 1, max: 30 },
+    autoFollowIntervalMin: { min: 1, max: 120 },
+    notifyVolume: { min: 0, max: 100 },
 };
 
 const BOOLEAN_KEYS = new Set([
@@ -29,11 +28,16 @@ const BOOLEAN_KEYS = new Set([
     'autoFollowNow',
     'autoBreakAfterComplete',
     'sidebarView',
+    'journalAutoSave',
 ]);
 
 export class FakeTimeSettingTab extends PluginSettingTab {
     constructor(app: App, private readonly plugin: FakeTimePlugin) {
         super(app, plugin);
+    }
+
+    refreshTab(): void {
+        this.update();
     }
 
     getSettingDefinitions(): SettingDefinitionItem[] {
@@ -52,12 +56,12 @@ export class FakeTimeSettingTab extends PluginSettingTab {
                     },
                     {
                         name: tt('Minimum work between breaks'),
-                        desc: tt('When on, inserting a break is refused if it leaves less than this much work between two breaks. Off by default so breaks can be inserted freely.'),
+                        desc: tt('Queue-spacing rule (not a live countdown): refuse a break when it would leave less than this many focus minutes on either side of an existing break in the tower sequence.'),
                         control: { type: 'toggle', key: 'breakCooldownEnabled' },
                     },
                     {
-                        name: tt('Minimum gap minutes between breaks'),
-                        desc: tt('Minutes of work required between two breaks.'),
+                        name: tt('Minimum focus minutes between breaks'),
+                        desc: tt('Focus minutes required between two adjacent breaks in the queue.'),
                         control: {
                             type: 'number',
                             key: 'breakCooldownMin',
@@ -84,8 +88,8 @@ export class FakeTimeSettingTab extends PluginSettingTab {
                 heading: tt('Quadrant colors'),
                 items: QUADRANTS.map((quadrant) => ({
                     name: quadrantLabel(quadrant),
-                    desc: tt('Score is multiplied by actual focus minutes to get meaningful minutes; it also weights the blended color of finished blocks.'),
-                    render: (setting: { addColorPicker: (cb: (picker: { setValue: (value: string) => unknown; onChange: (cb: (value: string) => void) => unknown }) => unknown) => unknown }) => {
+                    desc: tt('Choose the color for blocks in this quadrant.'),
+                    render: (setting: Setting) => {
                         setting.addColorPicker((picker) => {
                             picker.setValue(this.plugin.settings.colors[quadrant]);
                             picker.onChange((value) => {
@@ -102,18 +106,29 @@ export class FakeTimeSettingTab extends PluginSettingTab {
                 heading: tt('Quadrant scores'),
                 items: QUADRANTS.map((quadrant) => ({
                     name: quadrantLabel(quadrant),
-                    desc: tt('Score is multiplied by actual focus minutes to get meaningful minutes; it also weights the blended color of finished blocks.'),
-                    render: (setting: { addText: (cb: (text: { inputEl: HTMLInputElement; setValue: (value: string) => unknown; onChange: (cb: (value: string) => void) => unknown }) => unknown) => unknown }) => {
+                    desc: quadrant === 'q2'
+                        ? tt('Score is multiplied by actual focus minutes to get meaningful minutes and weights the blend. Setting Important, not urgent to 0 disables the standard-height target and streak.')
+                        : tt('Score is multiplied by actual focus minutes to get meaningful minutes; it also weights the blended color of finished blocks.'),
+                    render: (setting: Setting) => {
                         setting.addText((text) => {
                             text.inputEl.type = 'number';
                             text.inputEl.min = '0';
                             text.inputEl.max = '5';
                             text.inputEl.step = '0.05';
                             text.setValue(String(this.plugin.settings.scores[quadrant]));
-                            text.onChange((value) => {
-                                const num = Number(value);
-                                if (!Number.isFinite(num)) return;
-                                const next = Math.round(Math.min(5, Math.max(0, num)) * 100) / 100;
+                            text.inputEl.addEventListener('change', () => {
+                                if (!text.inputEl.value.trim()) {
+                                    text.inputEl.value = String(this.plugin.settings.scores[quadrant]);
+                                    return;
+                                }
+                                const num = Number(text.inputEl.value);
+                                if (!Number.isFinite(num) || num < 0 || num > 5) {
+                                    new Notice(tt('Score must be a number between 0 and 5'));
+                                    text.inputEl.value = String(this.plugin.settings.scores[quadrant]);
+                                    return;
+                                }
+                                const next = Math.round(num * 100) / 100;
+                                text.inputEl.value = String(next);
                                 void this.plugin.updateSettings({
                                     scores: { ...this.plugin.settings.scores, [quadrant]: next },
                                 });
@@ -127,15 +142,9 @@ export class FakeTimeSettingTab extends PluginSettingTab {
                 heading: tt('Reset'),
                 items: [
                     {
-                        name: tt('Restore default colors and scores'),
-                        render: (setting: { addButton: (cb: (button: { setButtonText: (text: string) => { onClick: (cb: () => void) => unknown } }) => unknown) => unknown }) => {
-                            setting.addButton((button) => {
-                                button.setButtonText(tt('Restore'))
-                                    .onClick(() => {
-                                        void this.restoreDefaults();
-                                    });
-                            });
-                        },
+                        name: tt('Default quadrant colors and scores'),
+                        desc: tt('Restore the original quadrant palette and 1.0 / 0.9 / 0.4 / 0.1 scores.'),
+                        action: () => { void this.restoreDefaults(); },
                     },
                 ],
             },
@@ -149,7 +158,7 @@ export class FakeTimeSettingTab extends PluginSettingTab {
                     },
                     {
                         name: tt('Standard height hours'),
-                        desc: tt('Standard height = this many hours of important-not-urgent work (its quadrant score × minutes).'),
+                        desc: ttf('Standard height = this many hours of {quadrant} (its quadrant score × minutes).', { quadrant: quadrantLabel('q2') }),
                         control: { type: 'number', key: 'standardHours', min: 1, max: 24, step: 0.5 },
                     },
                 ],
@@ -159,7 +168,7 @@ export class FakeTimeSettingTab extends PluginSettingTab {
                 heading: tt('Reminders'),
                 items: [
                     {
-                        name: tt('Flash a notice when a block reaches its planned time'),
+                        name: tt('Show a pop-up notice and highlight the block when time is up'),
                         control: { type: 'toggle', key: 'notifyOnFlash' },
                     },
                     {
@@ -168,6 +177,7 @@ export class FakeTimeSettingTab extends PluginSettingTab {
                     },
                     {
                         name: tt('Reminder sound volume'),
+                        desc: tt('Applies to both reminders and the test sound.'),
                         control: {
                             type: 'slider',
                             key: 'notifyVolume',
@@ -197,14 +207,21 @@ export class FakeTimeSettingTab extends PluginSettingTab {
                 heading: tt('Behavior'),
                 items: [
                     {
-                        name: tt('Keep the now line centred automatically'),
-                        desc: tt('When off, the tower stays where you scrolled; use the centre-on-now button to jump back.'),
+                        name: tt('Keep the now line centered automatically'),
+                        desc: tt('When off, routine changes never move your scroll position. When on, manual scrolling pauses auto-centering for one interval.'),
                         control: { type: 'toggle', key: 'autoFollowNow' },
                     },
                     {
-                        name: tt('Auto-centre interval (minutes)'),
-                        desc: tt('Automatically re-centre the now line at most once every this many minutes; starting/stopping a block still centres immediately.'),
-                        control: { type: 'number', key: 'autoFollowIntervalMin', min: 1, max: 120, step: 1 },
+                        name: tt('Auto-center interval (minutes)'),
+                        desc: tt('Automatically re-center the now line after this many minutes without manual scrolling; use the center button to jump back immediately.'),
+                        control: {
+                            type: 'number',
+                            key: 'autoFollowIntervalMin',
+                            min: 1,
+                            max: 120,
+                            step: 1,
+                            disabled: () => !this.plugin.settings.autoFollowNow,
+                        },
                     },
                     {
                         name: tt('Timeline density'),
@@ -220,6 +237,30 @@ export class FakeTimeSettingTab extends PluginSettingTab {
                         },
                     },
                     {
+                        name: tt('Timeline range'),
+                        desc: tt('Around activity zooms into today\'s blocks and the next few hours; Full 24 hours shows midnight to next midnight.'),
+                        control: {
+                            type: 'dropdown',
+                            key: 'timelineWindow',
+                            options: {
+                                active: tt('Around activity (recommended)'),
+                                full: tt('Full 24 hours'),
+                            },
+                        },
+                    },
+                    {
+                        name: tt('Color of finished blocks'),
+                        desc: tt('Choose whether finished tower blocks all take the daily blended color, or keep their quadrant color. The score pill and meter always show the daily blend.'),
+                        control: {
+                            type: 'dropdown',
+                            key: 'doneColorMode',
+                            options: {
+                                blend: tt('Daily blend'),
+                                quadrant: tt('By quadrant color'),
+                            },
+                        },
+                    },
+                    {
                         name: tt('Insert a short break automatically after completing a focus block'),
                         control: { type: 'toggle', key: 'autoBreakAfterComplete' },
                     },
@@ -231,8 +272,29 @@ export class FakeTimeSettingTab extends PluginSettingTab {
                 items: [
                     {
                         name: tt('Show time tower in the right sidebar'),
-                        desc: tt('Keeps a time tower view in the right sidebar. Turning it off closes the sidebar copy; the main tab still opens normally.'),
+                        desc: tt('Keeps a time tower view in the right sidebar. Turning it off closes only right-sidebar copies (popouts and other panes stay untouched).'),
                         control: { type: 'toggle', key: 'sidebarView' },
+                    },
+                ],
+            },
+            {
+                type: 'group',
+                heading: tt('Daily note journal'),
+                items: [
+                    {
+                        name: tt('Journal folder'),
+                        desc: tt('Vault folder where daily tower notes named YYYY-MM-DD.md are saved. Leave empty for the vault root. Existing notes are never overwritten outside faketime\'s managed section.'),
+                        control: { type: 'text', key: 'journalFolder', placeholder: 'faketime' },
+                    },
+                    {
+                        name: tt('Write today\'s tower to a note'),
+                        desc: tt('Create or update today\'s Markdown summary with timeline, score and quadrant backlog.'),
+                        action: () => { void this.plugin.writeTodayToJournal(); },
+                    },
+                    {
+                        name: tt('Save tower note automatically before midnight'),
+                        desc: tt('Before midnight rollover clears the board, write that day\'s tower note into the journal folder.'),
+                        control: { type: 'toggle', key: 'journalAutoSave' },
                     },
                 ],
             },
@@ -241,8 +303,8 @@ export class FakeTimeSettingTab extends PluginSettingTab {
                 heading: tt('Data'),
                 items: [
                     {
-                        name: tt('Data'),
-                        desc: tt('Everything is stored in this plugin\'s own data.json inside your vault. Daily history is kept automatically.'),
+                        name: tt('Storage and history retention'),
+                        desc: tt('Everything is stored in data.json. Daily totals are kept indefinitely; block-by-block detail for entries older than the newest 400 days is trimmed to keep files small.'),
                     },
                     {
                         name: tt('Export data (copy JSON)'),
@@ -259,8 +321,8 @@ export class FakeTimeSettingTab extends PluginSettingTab {
                         },
                     },
                     {
-                        name: tt('Import data (paste JSON)'),
-                        desc: tt('Restore settings, today\'s board and daily history from a JSON backup.'),
+                        name: tt('Import data (paste JSON or choose a file)'),
+                        desc: tt('Restore settings, today\'s board and daily history from a JSON backup, with Undo and a safety file.'),
                         action: () => {
                             new ImportDataModal(this.app, this.plugin).open();
                         },
@@ -283,27 +345,29 @@ export class FakeTimeSettingTab extends PluginSettingTab {
             next = value === 'soft' ? 'soft' : 'bright';
         } else if (key === 'timelineScale') {
             next = value === 'compact' || value === 'roomy' ? value : 'standard';
-        } else if (key === 'score') {
-            const num = Number(value);
-            if (!Number.isFinite(num)) return;
-            const limit = NUMBER_LIMITS.score;
-            next = Math.round(Math.min(limit.max, Math.max(limit.min, num)) * 100) / 100;
+        } else if (key === 'doneColorMode') {
+            next = value === 'quadrant' ? 'quadrant' : 'blend';
+        } else if (key === 'timelineWindow') {
+            next = value === 'full' ? 'full' : 'active';
+        } else if (key === 'journalFolder') {
+            next = typeof value === 'string' ? value.trim() : '';
         } else if (key === 'standardHours') {
+            if (value === '' || value === null || (typeof value === 'string' && !value.trim())) return;
             const num = Number(value);
-            if (!Number.isFinite(num)) return;
-            const limit = NUMBER_LIMITS.standardHours;
-            next = Math.round(Math.min(limit.max, Math.max(limit.min, num)) * 100) / 100;
+            // Obsidian converts cleared text to 0 before calling us; reject out-of-range rather than clamping 0 -> 1.
+            if (!Number.isFinite(num) || num < 1 || num > 24) return;
+            next = Math.round(num * 2) / 2;
         } else {
             const limit = NUMBER_LIMITS[key];
             if (!limit) return;
+            if (value === '' || value === null || (typeof value === 'string' && !value.trim())) return;
             const num = Number(value);
-            if (!Number.isFinite(num)) return;
-            next = Math.round(Math.min(limit.max, Math.max(limit.min, num)));
+            if (!Number.isFinite(num) || num < limit.min || num > limit.max) return;
+            next = Math.round(num);
         }
         if (settings[key] === next) return;
-        settings[key] = next;
         await this.plugin.updateSettings({ [key]: next });
-        if (key === 'breakCooldownEnabled') this.update();
+        if (key === 'breakCooldownEnabled' || key === 'autoFollowNow') this.refreshDomState();
     }
 
     private async restoreDefaults(): Promise<void> {
@@ -312,6 +376,6 @@ export class FakeTimeSettingTab extends PluginSettingTab {
             scores: { ...DEFAULT_SCORES },
         });
         new Notice(tt('Default colors and scores restored'));
-        this.update();
+        this.refreshTab();
     }
 }

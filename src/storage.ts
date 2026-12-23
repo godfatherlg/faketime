@@ -1,5 +1,6 @@
 import {
     QUADRANTS,
+    type CarryOverOffer,
     type DayRecord,
     type FtState,
     type PluginData,
@@ -9,8 +10,10 @@ import {
     type Settings,
     type TowerBlock,
 } from './types';
-import { DEFAULT_COLORS, DEFAULT_SCORES, dateKey, parseHexColor } from './timing';
-import { createEmptyState, uid } from './engine';
+import { DEFAULT_COLORS, DEFAULT_SCORES, dateKey, parseHexColor, summarizeDoneBlocks } from './timing';
+import { createEmptyState, pruneHistoryDetails, uid } from './engine';
+
+export const DEFAULT_STANDARD_HOURS = 8;
 
 export function createDefaultSettings(): Settings {
     return {
@@ -22,7 +25,7 @@ export function createDefaultSettings(): Settings {
         colors: { ...DEFAULT_COLORS },
         scores: { ...DEFAULT_SCORES },
         statsDays: 7,
-        standardHours: 8,
+        standardHours: DEFAULT_STANDARD_HOURS,
         notifyOnFlash: true,
         notifyOnSound: false,
         notifyVolume: 60,
@@ -32,6 +35,10 @@ export function createDefaultSettings(): Settings {
         timelineScale: 'standard',
         autoBreakAfterComplete: false,
         sidebarView: false,
+        doneColorMode: 'blend',
+        timelineWindow: 'active',
+        journalFolder: 'faketime',
+        journalAutoSave: false,
         lastSeenVersion: '',
         presets: [],
     };
@@ -41,10 +48,38 @@ function isRecord(value: unknown): value is Record<string, unknown> {
     return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+/** Strict shape check so `{}`/`[]` can never wipe a user's data. */
+export function isBackupData(value: unknown): value is PluginData {
+    if (!isRecord(value) || value.version !== 1) return false;
+    if (!isRecord(value.settings) || !isRecord(value.state)) return false;
+    const state = value.state;
+    return isValidDayKey(state.dayKey)
+        && Array.isArray(state.tower)
+        && Array.isArray(state.pool)
+        && Array.isArray(state.history);
+}
+
+export function isValidDayKey(value: unknown): value is string {
+    if (typeof value !== 'string') return false;
+    const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+    if (!match) return false;
+    const year = Number(match[1]);
+    const month = Number(match[2]);
+    const day = Number(match[3]);
+    const date = new Date(year, month - 1, day, 12, 0, 0, 0);
+    return dateKey(date) === value;
+}
+
 function clampNumber(value: unknown, fallback: number, min: number, max: number): number {
     const num = typeof value === 'number' ? value : Number(value);
     if (!Number.isFinite(num)) return fallback;
     return Math.min(max, Math.max(min, num));
+}
+
+function cleanNoteLink(value: unknown): string | undefined {
+    if (typeof value !== 'string') return undefined;
+    const trimmed = value.trim().replace(/^\[\[/, '').replace(/\]\]$/, '').trim();
+    return trimmed ? trimmed.slice(0, 300) : undefined;
 }
 
 function normalizeColor(value: unknown, fallback: string): string {
@@ -54,12 +89,19 @@ function normalizeColor(value: unknown, fallback: string): string {
     return `#${rgb.map((part) => part.toString(16).padStart(2, '0')).join('')}`;
 }
 
-function normalizePreset(raw: unknown): PresetBlock | null {
+function uniqueId(rawId: unknown, prefix: string, used: Set<string>): string {
+    let candidate = typeof rawId === 'string' && rawId.trim() ? rawId.trim() : uid(prefix);
+    while (used.has(candidate)) candidate = uid(prefix);
+    used.add(candidate);
+    return candidate;
+}
+
+function normalizePreset(raw: unknown, usedIds: Set<string>): PresetBlock | null {
     if (!isRecord(raw)) return null;
     const title = typeof raw.title === 'string' ? raw.title.trim() : '';
     if (!title) return null;
     return {
-        id: typeof raw.id === 'string' && raw.id ? raw.id : uid('pre'),
+        id: uniqueId(raw.id, 'pre', usedIds),
         title,
         minutes: Math.round(clampNumber(raw.minutes, 25, 1, 1440)),
         quadrant: isQuadrant(raw.quadrant) ? raw.quadrant : 'q1',
@@ -78,8 +120,9 @@ export function normalizeSettings(raw: unknown): Settings {
         const score = clampNumber(rawScores[quadrant], defaults.scores[quadrant], 0, 5);
         scores[quadrant] = Math.round(score * 100) / 100;
     }
+    const presetIds = new Set<string>();
     const presets = Array.isArray(raw.presets)
-        ? raw.presets.map(normalizePreset).filter((item): item is PresetBlock => item !== null)
+        ? raw.presets.map((item) => normalizePreset(item, presetIds)).filter((item): item is PresetBlock => item !== null)
         : [];
     return {
         shortBreakMin: Math.round(clampNumber(raw.shortBreakMin, defaults.shortBreakMin, 1, 120)),
@@ -90,7 +133,7 @@ export function normalizeSettings(raw: unknown): Settings {
         colors,
         scores,
         statsDays: Math.round(clampNumber(raw.statsDays, defaults.statsDays, 1, 30)),
-        standardHours: Math.round(clampNumber(raw.standardHours, defaults.standardHours, 1, 24) * 10) / 10,
+        standardHours: Math.round(clampNumber(raw.standardHours, defaults.standardHours, 1, 24) * 2) / 2,
         notifyOnFlash: raw.notifyOnFlash !== false,
         notifyOnSound: raw.notifyOnSound === true,
         notifyVolume: Math.round(clampNumber(raw.notifyVolume, defaults.notifyVolume, 0, 100)),
@@ -102,6 +145,10 @@ export function normalizeSettings(raw: unknown): Settings {
             : 'standard',
         autoBreakAfterComplete: raw.autoBreakAfterComplete === true,
         sidebarView: raw.sidebarView === true,
+        doneColorMode: raw.doneColorMode === 'quadrant' ? 'quadrant' : 'blend',
+        timelineWindow: raw.timelineWindow === 'full' ? 'full' : 'active',
+        journalFolder: typeof raw.journalFolder === 'string' ? raw.journalFolder.trim().replace(/^\/+|\/+$/g, '').slice(0, 200) : defaults.journalFolder,
+        journalAutoSave: raw.journalAutoSave === true,
         lastSeenVersion: typeof raw.lastSeenVersion === 'string' ? raw.lastSeenVersion : '',
         presets,
     };
@@ -111,103 +158,185 @@ function isQuadrant(value: unknown): value is Quadrant {
     return typeof value === 'string' && (QUADRANTS as string[]).includes(value);
 }
 
-function normalizePoolBlock(raw: unknown): PoolBlock | null {
+function normalizePoolBlock(raw: unknown, usedIds: Set<string>): PoolBlock | null {
     if (!isRecord(raw)) return null;
-    const title = typeof raw.title === 'string' ? raw.title.trim() : '';
-    if (!title) return null;
-    return {
-        id: typeof raw.id === 'string' && raw.id ? raw.id : uid('p'),
+    const title = typeof raw.title === 'string' && raw.title.trim() ? raw.title.trim() : 'Untitled';
+    const block: PoolBlock = {
+        id: uniqueId(raw.id, 'p', usedIds),
         title,
         quadrant: isQuadrant(raw.quadrant) ? raw.quadrant : 'q1',
-        remainingSec: Math.max(30, clampNumber(raw.remainingSec, 25 * 60, 1, 1440 * 60)),
+        remainingSec: clampNumber(raw.remainingSec, 25 * 60, 1, 1440 * 60),
         doneSec: Math.max(0, clampNumber(raw.doneSec, 0, 0, 24 * 3600)),
     };
+    const noteLink = cleanNoteLink(raw.noteLink);
+    if (noteLink) block.noteLink = noteLink;
+    return block;
 }
 
-function normalizeTowerBlock(raw: unknown): TowerBlock | null {
+function normalizeTowerBlock(raw: unknown, usedIds: Set<string>, forceDone = false): TowerBlock | null {
     if (!isRecord(raw)) return null;
-    const title = typeof raw.title === 'string' ? raw.title.trim() : '';
-    if (!title) return null;
+    const title = typeof raw.title === 'string' && raw.title.trim() ? raw.title.trim() : 'Untitled';
     const kind: TowerBlock['kind'] = raw.kind === 'shortBreak' || raw.kind === 'longBreak' ? raw.kind : 'focus';
-    const status: TowerBlock['status'] = raw.status === 'done' || raw.status === 'current' ? raw.status : 'planned';
+    const status: TowerBlock['status'] = forceDone
+        ? 'done'
+        : raw.status === 'done' || raw.status === 'current'
+            ? raw.status
+            : 'planned';
     const block: TowerBlock = {
-        id: typeof raw.id === 'string' && raw.id ? raw.id : uid('b'),
+        id: uniqueId(raw.id, 'b', usedIds),
         title,
         kind,
-        plannedSec: Math.max(30, clampNumber(raw.plannedSec, 25 * 60, 1, 1440 * 60)),
+        plannedSec: clampNumber(raw.plannedSec, 25 * 60, 1, 1440 * 60),
         status,
     };
     if (kind === 'focus') {
         block.quadrant = isQuadrant(raw.quadrant) ? raw.quadrant : 'q1';
         block.doneSec = Math.max(0, clampNumber(raw.doneSec, 0, 0, 24 * 3600));
     }
+    const noteLink = cleanNoteLink(raw.noteLink);
+    if (noteLink) block.noteLink = noteLink;
     if (status === 'done') {
         block.actualSec = Math.max(0, clampNumber(raw.actualSec, 0, 0, 48 * 3600));
         block.startedAt = typeof raw.startedAt === 'number' && Number.isFinite(raw.startedAt) ? raw.startedAt : undefined;
         block.endedAt = typeof raw.endedAt === 'number' && Number.isFinite(raw.endedAt) ? raw.endedAt : undefined;
     } else if (status === 'current') {
         block.elapsedSec = Math.max(0, clampNumber(raw.elapsedSec, 0, 0, 48 * 3600));
+        block.runningSince = typeof raw.runningSince === 'number' && Number.isFinite(raw.runningSince)
+            ? raw.runningSince
+            : undefined;
     }
     return block;
 }
 
-function normalizeHistoryRecord(raw: unknown): DayRecord | null {
-    if (!isRecord(raw) || typeof raw.date !== 'string') return null;
-    const blocks = Array.isArray(raw.blocks)
-        ? raw.blocks.map(normalizeTowerBlock).filter((item): item is TowerBlock => item !== null)
-        : [];
-    const quadrantSec = { q1: 0, q2: 0, q3: 0, q4: 0 };
-    if (isRecord(raw.quadrantSec)) {
-        for (const quadrant of QUADRANTS) {
-            quadrantSec[quadrant] = Math.max(0, clampNumber(raw.quadrantSec[quadrant], 0, 0, 48 * 3600));
-        }
+function mergeHistoryRecords(a: DayRecord, b: DayRecord, settings: Settings): DayRecord {
+    if (a.detailPruned || b.detailPruned) return b;
+    const ids = new Set<string>();
+    const blocks: TowerBlock[] = [];
+    for (const block of [...a.blocks, ...b.blocks]) {
+        if (ids.has(block.id)) continue;
+        ids.add(block.id);
+        blocks.push({ ...block });
     }
+    const summary = summarizeDoneBlocks(blocks, settings);
     return {
-        date: raw.date,
+        date: b.date,
         blocks,
-        focusSec: Math.max(0, clampNumber(raw.focusSec, 0, 0, 48 * 3600)),
-        breakSec: Math.max(0, clampNumber(raw.breakSec, 0, 0, 48 * 3600)),
-        score: Math.max(0, clampNumber(raw.score, 0, 0, 100000)),
-        quadrantSec,
-        mixedColor: typeof raw.mixedColor === 'string' && raw.mixedColor ? raw.mixedColor : null,
+        focusSec: summary.focusSec,
+        breakSec: summary.breakSec,
+        score: summary.score,
+        quadrantSec: summary.quadrantSec,
+        mixedColor: summary.mixedColor,
     };
 }
 
-export function normalizeState(raw: unknown, now: number): FtState {
-    if (!isRecord(raw)) return createEmptyState(now);
-    const dayKey = typeof raw.dayKey === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(raw.dayKey)
-        ? raw.dayKey
-        : dateKey(now);
-    const rawTower = Array.isArray(raw.tower)
-        ? raw.tower.map(normalizeTowerBlock).filter((item): item is TowerBlock => item !== null)
-        : [];
-    const done = rawTower.filter((block) => block.status === 'done');
-    const current = rawTower.find((block) => block.status === 'current') ?? null;
-    const planned = rawTower.filter((block) => block.status === 'planned');
-    if (current) {
-        // Do not count time while Obsidian was closed: resume from the banked
-        // elapsed seconds as if the block had just been started again.
-        current.runningSince = now;
+function normalizeHistory(raw: unknown, settings: Settings): DayRecord[] {
+    if (!Array.isArray(raw)) return [];
+    const byDate = new Map<string, DayRecord>();
+    for (const item of raw) {
+        if (!isRecord(item) || !isValidDayKey(item.date)) continue;
+        const usedIds = new Set<string>();
+        const blocks = Array.isArray(item.blocks)
+            ? item.blocks.map((block) => normalizeTowerBlock(block, usedIds, true)).filter((block): block is TowerBlock => block !== null)
+            : [];
+        const detailPruned = item.detailPruned === true && blocks.length === 0;
+        const summary = summarizeDoneBlocks(blocks, settings);
+        const quadrantSec = { q1: 0, q2: 0, q3: 0, q4: 0 };
+        if (detailPruned && isRecord(item.quadrantSec)) {
+            for (const quadrant of QUADRANTS) {
+                quadrantSec[quadrant] = Math.max(0, clampNumber(item.quadrantSec[quadrant], 0, 0, 48 * 3600));
+            }
+        } else {
+            Object.assign(quadrantSec, summary.quadrantSec);
+        }
+        const record: DayRecord = {
+            date: item.date,
+            blocks,
+            focusSec: detailPruned ? Math.max(0, clampNumber(item.focusSec, 0, 0, 48 * 3600)) : summary.focusSec,
+            breakSec: detailPruned ? Math.max(0, clampNumber(item.breakSec, 0, 0, 48 * 3600)) : summary.breakSec,
+            score: detailPruned ? Math.max(0, clampNumber(item.score, 0, 0, 100000)) : summary.score,
+            quadrantSec,
+            mixedColor: detailPruned
+                ? (typeof item.mixedColor === 'string' ? normalizeColor(item.mixedColor, '#8c9ba8') : null)
+                : summary.mixedColor,
+        };
+        if (detailPruned) record.detailPruned = true;
+        const existing = byDate.get(record.date);
+        byDate.set(record.date, existing ? mergeHistoryRecords(existing, record, settings) : record);
+    }
+    const sorted = Array.from(byDate.values()).sort((a, b) => a.date.localeCompare(b.date));
+    return pruneHistoryDetails(sorted);
+}
+
+function normalizeCarryOver(raw: unknown, usedIds: Set<string>): CarryOverOffer | undefined {
+    if (!isRecord(raw) || !isValidDayKey(raw.date) || !Array.isArray(raw.items)) return undefined;
+    const outItems: NonNullable<CarryOverOffer['items']> = [];
+    for (const item of raw.items) {
+        const poolBlock = normalizePoolBlock(item, usedIds);
+        if (!poolBlock) continue;
+        outItems.push({
+            id: poolBlock.id,
+            title: poolBlock.title,
+            quadrant: poolBlock.quadrant,
+            remainingSec: poolBlock.remainingSec,
+            doneSec: poolBlock.doneSec,
+            ...(poolBlock.noteLink ? { noteLink: poolBlock.noteLink } : {}),
+        });
+    }
+    return outItems.length > 0 ? { date: raw.date, items: outItems } : undefined;
+}
+
+export function normalizeState(raw: unknown, now: number, settings: Settings = createDefaultSettings()): FtState {
+    if (!isRecord(raw)) {
+        const empty = createEmptyState(now);
+        empty.lastActiveAt = now;
+        return empty;
+    }
+    const dayKey = isValidDayKey(raw.dayKey) ? raw.dayKey : dateKey(now);
+    const usedIds = new Set<string>();
+    const towerSource = Array.isArray(raw.tower) ? raw.tower : [];
+    const towerItems = towerSource
+        .map((block) => normalizeTowerBlock(block, usedIds))
+        .filter((block): block is TowerBlock => block !== null);
+    const done = towerItems.filter((block) => block.status === 'done');
+    const currents = towerItems.filter((block) => block.status === 'current');
+    const current = currents[0] ?? null;
+    const planned = towerItems.filter((block) => block.status === 'planned');
+    for (const extra of currents.slice(1)) {
+        // Never drop an extra running task silently: turn it into a reservable remainder.
+        const { runningSince, elapsedSec, ...rest } = extra;
+        void runningSince;
+        const remainingSec = Math.max(1, extra.plannedSec - (elapsedSec ?? 0));
+        planned.push({
+            ...rest,
+            id: uniqueId(undefined, 'p', usedIds),
+            status: 'planned',
+            plannedSec: remainingSec,
+            doneSec: (extra.doneSec ?? 0) + (elapsedSec ?? 0),
+        });
     }
     const pool = Array.isArray(raw.pool)
-        ? raw.pool.map(normalizePoolBlock).filter((item): item is PoolBlock => item !== null)
+        ? raw.pool.map((block) => normalizePoolBlock(block, usedIds)).filter((block): block is PoolBlock => block !== null)
         : [];
-    const history = Array.isArray(raw.history)
-        ? raw.history.map(normalizeHistoryRecord).filter((item): item is DayRecord => item !== null)
-        : [];
-    return {
+    const history = normalizeHistory(raw.history, settings);
+    const state: FtState = {
         dayKey,
         tower: current ? [...done, current, ...planned] : [...done, ...planned],
         pool,
         history,
+        lastActiveAt: typeof raw.lastActiveAt === 'number' && Number.isFinite(raw.lastActiveAt)
+            ? Math.min(now, raw.lastActiveAt)
+            : undefined,
+        carryOver: normalizeCarryOver(raw.carryOver, usedIds),
     };
+    return state;
 }
 
 export function normalizePluginData(raw: unknown, now: number): PluginData {
     const data = isRecord(raw) ? raw : {};
+    const settings = normalizeSettings(data.settings);
     return {
         version: 1,
-        settings: normalizeSettings(data.settings),
-        state: normalizeState(data.state, now),
+        settings,
+        state: normalizeState(data.state, now, settings),
     };
 }

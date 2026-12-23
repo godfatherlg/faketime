@@ -55,9 +55,17 @@ foreach ($notesFile in @('RELEASE_NOTES.md', 'RELEASE_NOTES.zh-CN.md')) {
 }
 if (git tag -l $next) { Fail "tag $next already exists" }
 
+Step 'Running full check before release'
+npm run check
+Assert-Ok 'npm run check'
+
 Step "Bumping to $next"
 npm version $Bump --no-git-tag-version
 Assert-Ok 'npm version'
+
+Step 'Verifying synced version metadata'
+node scripts/verify-release.mjs $next
+Assert-Ok 'verify-release'
 
 Step 'Committing'
 git add -A

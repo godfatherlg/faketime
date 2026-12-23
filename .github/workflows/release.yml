@@ -23,7 +23,11 @@ jobs:
 
       - run: npm ci
 
-      - run: npm run build
+      - name: Verify tag matches manifest, package, versions and What's New
+        run: node scripts/verify-release.mjs "$GITHUB_REF_NAME"
+
+      - name: Full check (build, lint incl. manifest/LICENSE, i18n, tests)
+        run: npm run check
 
       - name: Attest build provenance
         uses: actions/attest-build-provenance@v2
@@ -37,7 +41,7 @@ jobs:
         id: notes
         run: |
           if [ -f RELEASE_NOTES.md ] && [ -f RELEASE_NOTES.zh-CN.md ]; then
-            { cat RELEASE_NOTES.md; printf '\n\n---\n\n'; cat RELEASE_NOTES.zh-CN.md; } > release-body.md
+            { cat RELEASE_NOTES.md; printf '\n\n---\n\n## 中文说明（Chinese）\n'; tail -n +2 RELEASE_NOTES.zh-CN.md; } > release-body.md
             echo "file=release-body.md" >> "$GITHUB_OUTPUT"
           elif [ -f RELEASE_NOTES.md ]; then
             echo "file=RELEASE_NOTES.md" >> "$GITHUB_OUTPUT"

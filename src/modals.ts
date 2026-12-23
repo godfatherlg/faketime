@@ -1,7 +1,7 @@
-import { App, Modal, Notice, Setting } from 'obsidian';
+import { App, Modal, Setting } from 'obsidian';
 import type FakeTimePlugin from '../main';
 import { QUADRANTS, type Quadrant } from './types';
-import { tt, ttf, quadrantLabel } from './i18n';
+import { tt, quadrantLabel } from './i18n';
 
 export type AddBlockMode = 'add' | 'edit-pool' | 'edit-planned';
 
@@ -9,14 +9,25 @@ export interface AddBlockModalOptions {
     mode: AddBlockMode;
     targetId?: string;
     quadrant?: Quadrant;
+    /** When true, the primary CTA and Enter both Add & start now. */
+    startNowDefault?: boolean;
 }
 
-/** Add a new event to a quadrant, or edit an existing block. */
+function finePointer(el: HTMLElement): boolean {
+    const view = el.ownerDocument.defaultView;
+    return view ? view.matchMedia('(pointer: fine)').matches : true;
+}
+
+/** Add a new event to a quadrant, or edit an existing focus block. */
 export class AddBlockModal extends Modal {
     private title = '';
     private minutes: number;
     private quadrant: Quadrant;
+    private noteLink = '';
     private saveAsPreset = false;
+    private minutesDirty = false;
+    private submitting = false;
+    private focusTimer: number | null = null;
     private titleInput!: HTMLInputElement;
     private minutesInput!: HTMLInputElement;
     private errorEl!: HTMLElement;
@@ -27,21 +38,30 @@ export class AddBlockModal extends Modal {
         private readonly options: AddBlockModalOptions = { mode: 'add' },
     ) {
         super(app);
-        this.quadrant = options.quadrant ?? 'q1';
+        this.quadrant = options.quadrant ?? 'q2';
         this.minutes = plugin.settings.defaultFocusMin;
         if (options.mode !== 'add' && options.targetId) {
             const pool = plugin.state.pool.find((block) => block.id === options.targetId);
             const tower = plugin.state.tower.find((block) => block.id === options.targetId);
             if (pool) {
                 this.title = pool.title;
-                this.minutes = Math.max(1, Math.round(pool.remainingSec / 60));
+                this.minutes = Number((pool.remainingSec / 60).toFixed(2));
                 this.quadrant = pool.quadrant;
+                this.noteLink = pool.noteLink ?? '';
             } else if (tower) {
                 this.title = tower.title;
-                this.minutes = Math.max(1, Math.round(tower.plannedSec / 60));
+                this.minutes = Number((tower.plannedSec / 60).toFixed(2));
                 if (tower.quadrant) this.quadrant = tower.quadrant;
+                this.noteLink = tower.noteLink ?? '';
             }
         }
+    }
+
+    private isPartialEdit(): boolean {
+        if (this.options.mode === 'add' || !this.options.targetId) return false;
+        const pool = this.plugin.state.pool.find((block) => block.id === this.options.targetId);
+        if (pool) return pool.doneSec >= 1;
+        return this.plugin.state.tower.some((block) => block.id === this.options.targetId && (block.doneSec ?? 0) >= 1);
     }
 
     onOpen(): void {
@@ -66,6 +86,7 @@ export class AddBlockModal extends Modal {
                     this.title = preset.title;
                     this.minutesInput.value = String(preset.minutes);
                     this.minutes = preset.minutes;
+                    this.minutesDirty = true;
                     this.quadrant = preset.quadrant;
                     const select = contentEl.querySelector<HTMLSelectElement>('.faketime-quadrant-select');
                     if (select) select.value = preset.quadrant;
@@ -73,38 +94,48 @@ export class AddBlockModal extends Modal {
             }
         }
 
+        const onEnter = (event: KeyboardEvent): void => {
+            if (event.key === 'Enter') {
+                event.preventDefault();
+                void this.submit(this.options.mode === 'add' && this.options.startNowDefault === true);
+            }
+        };
+
         new Setting(contentEl)
             .setName(tt('Title'))
             .addText((text) => {
-                text.setPlaceholder(tt('Title'));
+                text.setPlaceholder(tt('Example: Draft the outline'));
                 text.setValue(this.title);
                 text.inputEl.addClass('faketime-title-input');
                 this.titleInput = text.inputEl;
                 text.onChange((value) => { this.title = value; });
-                text.inputEl.addEventListener('keydown', (event) => {
-                    if (event.key === 'Enter') {
-                        event.preventDefault();
-                        void this.submit();
-                    }
-                });
+                text.inputEl.addEventListener('keydown', onEnter);
             });
 
         new Setting(contentEl)
-            .setName(tt('Minutes'))
+            .setName(tt(this.isPartialEdit() ? 'Remaining minutes' : 'Minutes'))
             .addText((text) => {
                 text.inputEl.type = 'number';
-                text.inputEl.min = '1';
+                text.inputEl.min = '0.1';
                 text.inputEl.max = '1440';
-                text.inputEl.step = '1';
+                text.inputEl.step = 'any';
                 text.setValue(String(this.minutes));
                 this.minutesInput = text.inputEl;
-                text.onChange((value) => { this.minutes = Number(value); });
-                text.inputEl.addEventListener('keydown', (event) => {
-                    if (event.key === 'Enter') {
-                        event.preventDefault();
-                        void this.submit();
-                    }
+                text.onChange((value) => {
+                    this.minutes = Number(value);
+                    this.minutesDirty = true;
                 });
+                text.inputEl.addEventListener('keydown', onEnter);
+            });
+
+        new Setting(contentEl)
+            .setName(tt('Linked note (optional)'))
+            .setDesc(tt('Vault path such as Projects/Plan.md (or [[Note]])'))
+            .addText((text) => {
+                text.setPlaceholder('Projects/Plan.md');
+                text.setValue(this.noteLink);
+                text.inputEl.addEventListener('keydown', onEnter);
+                text.onChange((value) => { this.noteLink = value; });
             });
 
         new Setting(contentEl)
@@ -127,20 +158,34 @@ export class AddBlockModal extends Modal {
                 });
         }
 
-        this.errorEl = contentEl.createDiv({ cls: 'faketime-modal-error' });
+        this.errorEl = contentEl.createDiv({
+            cls: 'faketime-modal-error',
+            attr: { role: 'alert', 'aria-live': 'polite' },
+        });
 
         const buttonRow = new Setting(contentEl);
         buttonRow.addButton((button) => button
             .setButtonText(tt('Cancel'))
             .onClick(() => this.close()));
         if (this.options.mode === 'add') {
-            buttonRow.addButton((button) => button
-                .setButtonText(tt('Add'))
-                .onClick(() => { void this.submit(false); }));
-            buttonRow.addButton((button) => button
-                .setButtonText(tt('Add & start now'))
-                .setCta()
-                .onClick(() => { void this.submit(true); }));
+            if (this.options.startNowDefault) {
+                buttonRow.addButton((button) => button
+                    .setButtonText(tt('Add & start now'))
+                    .setCta()
+                    .onClick(() => { void this.submit(true); }));
+                buttonRow.addButton((button) => button
+                    .setButtonText(tt('Add'))
+                    .onClick(() => { void this.submit(false); }));
+            } else {
+                // Plain Add is the CTA so pressing Enter never starts a timer unexpectedly.
+                buttonRow.addButton((button) => button
+                    .setButtonText(tt('Add & start now'))
+                    .onClick(() => { void this.submit(true); }));
+                buttonRow.addButton((button) => button
+                    .setButtonText(tt('Add'))
+                    .setCta()
+                    .onClick(() => { void this.submit(false); }));
+            }
         } else {
             buttonRow.addButton((button) => button
                 .setButtonText(tt('Save'))
@@ -148,46 +193,121 @@ export class AddBlockModal extends Modal {
                 .onClick(() => { void this.submit(false); }));
         }
 
-        window.setTimeout(() => {
-            this.titleInput?.focus();
-            this.titleInput?.select();
+        this.focusTimer = window.setTimeout(() => {
+            this.focusTimer = null;
+            if (!this.contentEl.isConnected) return;
+            if (finePointer(contentEl)) {
+                this.titleInput?.focus();
+                this.titleInput?.select();
+            }
         }, 50);
     }
 
-    /** Re-open helper not needed; everything happens in onOpen. */
-
     private async submit(startNow = false): Promise<void> {
+        if (this.submitting) return;
         const title = this.title.trim();
-        const minutes = Math.round(this.minutes);
         if (!title) {
-            this.errorEl.setText(tt('Name is required'));
+            this.errorEl.setText(tt('Title is required'));
             this.titleInput?.focus();
             return;
         }
-        if (!Number.isFinite(minutes) || minutes < 1) {
+        const includeMinutes = this.options.mode === 'add' || this.minutesDirty;
+        const minutes = this.minutes;
+        if (includeMinutes && (!Number.isFinite(minutes) || minutes < 1)) {
             this.errorEl.setText(tt('Minutes must be at least 1'));
             this.minutesInput?.focus();
             return;
         }
         const clamped = Math.min(1440, minutes);
-        if (this.options.mode === 'add') {
-            const added = await this.plugin.addPoolBlock({ title, minutes: clamped, quadrant: this.quadrant });
-            if (this.saveAsPreset) await this.plugin.addPreset(title, clamped, this.quadrant);
-            if (startNow) await this.plugin.startPoolBlock(added.id);
-        } else if (this.options.mode === 'edit-pool' && this.options.targetId) {
-            await this.plugin.updatePoolBlock(this.options.targetId, {
-                title,
-                minutes: clamped,
-                quadrant: this.quadrant,
-            });
-        } else if (this.options.mode === 'edit-planned' && this.options.targetId) {
-            await this.plugin.updatePlannedBlock(this.options.targetId, {
-                title,
-                minutes: clamped,
-                quadrant: this.quadrant,
-            });
+        this.submitting = true;
+        try {
+            if (this.options.mode === 'add') {
+                const added = await this.plugin.addPoolBlock({
+                    title,
+                    minutes: clamped,
+                    quadrant: this.quadrant,
+                    ...(this.noteLink.trim() ? { noteLink: this.noteLink.trim() } : {}),
+                });
+                if (this.saveAsPreset) await this.plugin.addPreset(title, Math.round(clamped), this.quadrant);
+                if (startNow) await this.plugin.startPoolBlock(added.id);
+            } else if (this.options.mode === 'edit-pool' && this.options.targetId) {
+                await this.plugin.updatePoolBlock(this.options.targetId, {
+                    title,
+                    ...(includeMinutes ? { minutes: clamped } : {}),
+                    quadrant: this.quadrant,
+                    noteLink: this.noteLink.trim(),
+                });
+            } else if (this.options.mode === 'edit-planned' && this.options.targetId) {
+                await this.plugin.updatePlannedBlock(this.options.targetId, {
+                    title,
+                    ...(includeMinutes ? { minutes: clamped } : {}),
+                    quadrant: this.quadrant,
+                    noteLink: this.noteLink.trim(),
+                });
+            }
+            this.close();
+        } catch {
+            this.errorEl.setText(tt('Could not save changes; please try again'));
+            this.submitting = false;
         }
-        this.close();
+    }
+
+    onClose(): void {
+        if (this.focusTimer !== null) window.clearTimeout(this.focusTimer);
+        this.focusTimer = null;
+        this.contentEl.empty();
+    }
+}
+
+/** Edit the duration of one planned break without changing global settings. */
+export class EditBreakModal extends Modal {
+    private minutes: number;
+    private submitting = false;
+
+    constructor(
+        app: App,
+        private readonly plugin: FakeTimePlugin,
+        private readonly blockId: string,
+    ) {
+        super(app);
+        const block = plugin.state.tower.find((item) => item.id === blockId);
+        this.minutes = block ? Math.max(1, Math.round(block.plannedSec / 60)) : 5;
+    }
+
+    onOpen(): void {
+        const { contentEl } = this;
+        contentEl.empty();
+        contentEl.addClass('faketime-modal');
+        contentEl.createEl('h2', { text: tt('Break duration') });
+        const errorEl = contentEl.createDiv({ cls: 'faketime-modal-error', attr: { role: 'alert' } });
+        const submit = async (): Promise<void> => {
+            if (this.submitting) return;
+            if (!Number.isFinite(this.minutes) || this.minutes < 1) {
+                errorEl.setText(tt('Minutes must be at least 1'));
+                return;
+            }
+            this.submitting = true;
+            await this.plugin.updatePlannedBreakDuration(this.blockId, Math.min(240, this.minutes));
+            this.close();
+        };
+        new Setting(contentEl)
+            .setName(tt('Minutes'))
+            .addText((text) => {
+                text.inputEl.type = 'number';
+                text.inputEl.min = '1';
+                text.inputEl.max = '240';
+                text.setValue(String(this.minutes));
+                text.onChange((value) => { this.minutes = Number(value); });
+                text.inputEl.addEventListener('keydown', (event) => {
+                    if (event.key === 'Enter') {
+                        event.preventDefault();
+                        void submit();
+                    }
+                });
+            });
+        new Setting(contentEl)
+            .addButton((button) => button.setButtonText(tt('Cancel')).onClick(() => this.close()))
+            .addButton((button) => button.setButtonText(tt('Save')).setCta().onClick(() => { void submit(); }));
     }
 
     onClose(): void {
@@ -200,6 +320,9 @@ export class PresetModal extends Modal {
     private listEl!: HTMLElement;
     private newTitleEl!: HTMLInputElement;
     private newMinutesEl!: HTMLInputElement;
+    private newQuadrantEl!: HTMLSelectElement;
+    private errorEl!: HTMLElement;
+    private adding = false;
 
     constructor(app: App, private readonly plugin: FakeTimePlugin) {
         super(app);
@@ -217,10 +340,11 @@ export class PresetModal extends Modal {
         this.listEl = contentEl.createDiv({ cls: 'faketime-preset-editor' });
         this.renderList();
 
+        this.errorEl = contentEl.createDiv({ cls: 'faketime-modal-error', attr: { role: 'alert' } });
         const form = contentEl.createDiv({ cls: 'faketime-preset-add' });
         this.newTitleEl = form.createEl('input', {
             cls: 'faketime-preset-new-title',
-            attr: { type: 'text', placeholder: tt('Preset name') },
+            attr: { type: 'text', placeholder: tt('Preset name'), 'aria-label': tt('Preset name') },
         });
         this.newMinutesEl = form.createEl('input', {
             cls: 'faketime-preset-new-minutes',
@@ -229,21 +353,27 @@ export class PresetModal extends Modal {
                 min: '1',
                 max: '1440',
                 value: String(this.plugin.settings.defaultFocusMin),
+                'aria-label': tt('Minutes'),
             },
         });
-        const newQuadrant = form.createEl('select', { cls: 'faketime-preset-new-quadrant' });
-        for (const quadrant of QUADRANTS) {
-            newQuadrant.createEl('option', { value: quadrant, text: quadrantLabel(quadrant) });
-        }
-        newQuadrant.value = 'q1';
-        const addButton = form.createEl('button', { cls: 'mod-cta', text: tt('Add preset') });
-        addButton.addEventListener('click', () => { void this.addNew(newQuadrant.value as Quadrant); });
-        this.newTitleEl.addEventListener('keydown', (event) => {
-            if (event.key === 'Enter') {
-                event.preventDefault();
-                void this.addNew(newQuadrant.value as Quadrant);
-            }
+        this.newQuadrantEl = form.createEl('select', {
+            cls: 'faketime-preset-new-quadrant',
+            attr: { 'aria-label': tt('Quadrant') },
         });
+        for (const quadrant of QUADRANTS) {
+            this.newQuadrantEl.createEl('option', { value: quadrant, text: quadrantLabel(quadrant) });
+        }
+        this.newQuadrantEl.value = 'q2';
+        const addButton = form.createEl('button', { cls: 'mod-cta', text: tt('Add preset') });
+        addButton.addEventListener('click', () => { void this.addNew(); });
+        for (const input of [this.newTitleEl, this.newMinutesEl]) {
+            input.addEventListener('keydown', (event) => {
+                if (event.key === 'Enter') {
+                    event.preventDefault();
+                    void this.addNew();
+                }
+            });
+        }
 
         new Setting(contentEl)
             .addButton((button) => button
@@ -262,30 +392,37 @@ export class PresetModal extends Modal {
             const row = this.listEl.createDiv({ cls: 'faketime-preset-row' });
             const titleInput = row.createEl('input', {
                 cls: 'faketime-preset-title',
-                attr: { type: 'text', value: preset.title },
+                attr: { type: 'text', value: preset.title, placeholder: tt('Preset name'), 'aria-label': tt('Preset name') },
             });
             titleInput.value = preset.title;
-            const minutesInput = row.createEl('input', {
+            const minutesWrap = row.createSpan({ cls: 'faketime-preset-mins-wrap' });
+            const minutesInput = minutesWrap.createEl('input', {
                 cls: 'faketime-preset-minutes',
-                attr: { type: 'number', min: '1', max: '1440', value: String(preset.minutes) },
+                attr: { type: 'number', min: '1', max: '1440', value: String(preset.minutes), 'aria-label': tt('Minutes') },
             });
             minutesInput.value = String(preset.minutes);
-            const quadrantSelect = row.createEl('select', { cls: 'faketime-preset-quadrant' });
+            minutesWrap.createSpan({ cls: 'faketime-preset-unit', text: tt('min') });
+            const quadrantSelect = row.createEl('select', {
+                cls: 'faketime-preset-quadrant',
+                attr: { 'aria-label': tt('Quadrant') },
+            });
             for (const quadrant of QUADRANTS) {
                 quadrantSelect.createEl('option', { value: quadrant, text: quadrantLabel(quadrant) });
             }
             quadrantSelect.value = preset.quadrant;
             const saveChange = async (): Promise<void> => {
                 const title = titleInput.value.trim();
-                const minutes = Math.round(Number(minutesInput.value));
+                const minutes = Number(minutesInput.value);
                 if (!title || !Number.isFinite(minutes) || minutes < 1) {
+                    this.errorEl?.setText(tt('Preset needs a name and at least 1 minute'));
                     titleInput.value = preset.title;
                     minutesInput.value = String(preset.minutes);
                     return;
                 }
+                this.errorEl?.setText('');
                 await this.plugin.updatePreset(preset.id, {
                     title,
-                    minutes: Math.min(1440, minutes),
+                    minutes: Math.min(1440, Math.round(minutes)),
                     quadrant: quadrantSelect.value as Quadrant,
                 });
             };
@@ -295,24 +432,37 @@ export class PresetModal extends Modal {
             const deleteButton = row.createEl('button', {
                 cls: 'faketime-preset-delete',
                 text: tt('Delete'),
+                attr: { 'aria-label': `${tt('Delete')} ${preset.title}` },
             });
             deleteButton.addEventListener('click', () => {
                 void (async () => {
-                    await this.plugin.removePreset(preset.id);
-                    this.renderList();
+                    await this.plugin.removePreset(preset.id, () => {
+                        if (this.contentEl.isConnected) this.renderList();
+                    });
+                    if (this.contentEl.isConnected) this.renderList();
                 })();
             });
         }
     }
 
-    private async addNew(quadrant: Quadrant): Promise<void> {
+    private async addNew(): Promise<void> {
+        if (this.adding) return;
         const title = this.newTitleEl.value.trim();
-        const minutes = Math.round(Number(this.newMinutesEl.value));
-        if (!title || !Number.isFinite(minutes) || minutes < 1) return;
-        await this.plugin.addPreset(title, Math.min(1440, minutes), quadrant);
-        this.newTitleEl.value = '';
-        this.renderList();
-        this.newTitleEl.focus();
+        const minutes = Number(this.newMinutesEl.value);
+        if (!title || !Number.isFinite(minutes) || minutes < 1) {
+            this.errorEl.setText(tt('Preset needs a name and at least 1 minute'));
+            return;
+        }
+        this.adding = true;
+        try {
+            await this.plugin.addPreset(title, Math.min(1440, Math.round(minutes)), this.newQuadrantEl.value as Quadrant);
+            this.newTitleEl.value = '';
+            this.errorEl.setText('');
+            this.renderList();
+            if (finePointer(this.contentEl)) this.newTitleEl.focus();
+        } finally {
+            this.adding = false;
+        }
     }
 
     onClose(): void {
@@ -324,6 +474,7 @@ export class PresetModal extends Modal {
 export class ImportDataModal extends Modal {
     private inputEl!: HTMLTextAreaElement;
     private errorEl!: HTMLElement;
+    private submitting = false;
 
     constructor(app: App, private readonly plugin: FakeTimePlugin) {
         super(app);
@@ -336,13 +487,31 @@ export class ImportDataModal extends Modal {
         contentEl.createEl('h2', { text: tt('Import data from JSON') });
         contentEl.createDiv({
             cls: 'faketime-modal-hint',
-            text: tt('This replaces current settings, today\'s board and daily history.'),
+            text: tt('This replaces current settings, today\'s board and daily history. A pre-import safety copy and an Undo button are created.'),
         });
+        const fileInput = contentEl.createEl('input', {
+            attr: { type: 'file', accept: '.json,application/json' },
+        });
+        fileInput.addClass('faketime-file-input');
+        new Setting(contentEl)
+            .setName(tt('Choose a backup JSON file'))
+            .addButton((button) => button
+                .setButtonText(tt('Choose file'))
+                .onClick(() => fileInput.click()));
+        fileInput.addEventListener('change', () => {
+            const file = fileInput.files?.[0];
+            if (!file) return;
+            void file.text().then((text) => {
+                this.inputEl.value = text;
+                this.errorEl.setText('');
+            }).catch(() => this.errorEl.setText(tt('Could not read the selected file')));
+        });
+
         this.inputEl = contentEl.createEl('textarea', {
             cls: 'faketime-import-text',
             attr: { placeholder: tt('Paste the exported JSON here') },
         });
-        this.errorEl = contentEl.createDiv({ cls: 'faketime-modal-error' });
+        this.errorEl = contentEl.createDiv({ cls: 'faketime-modal-error', attr: { role: 'alert' } });
         new Setting(contentEl)
             .addButton((button) => button
                 .setButtonText(tt('Cancel'))
@@ -354,25 +523,25 @@ export class ImportDataModal extends Modal {
     }
 
     private async submit(): Promise<void> {
+        if (this.submitting) return;
         const text = this.inputEl.value.trim();
         if (!text) {
-            this.errorEl.setText(tt('Invalid data JSON'));
+            this.errorEl.setText(tt('Invalid or unsupported backup JSON'));
             return;
         }
+        this.submitting = true;
         const ok = await this.plugin.importDataJson(text);
         if (!ok) {
-            this.errorEl.setText(tt('Invalid data JSON'));
+            this.errorEl.setText(this.plugin.getLastImportError() === 'save'
+                ? tt('Could not save imported data; current data was kept unchanged')
+                : tt('Invalid or unsupported backup JSON'));
+            this.submitting = false;
             return;
         }
-        new Notice(tt('Data imported'));
         this.close();
     }
 
     onClose(): void {
         this.contentEl.empty();
     }
-}
-
-export function minutesLabel(sec: number): string {
-    return ttf('{minutes} min', { minutes: Math.max(1, Math.round(sec / 60)) });
 }

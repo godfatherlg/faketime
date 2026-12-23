@@ -1,6 +1,7 @@
 import {
     QUADRANTS,
     type BlockKind,
+    type CarryOverItem,
     type DayRecord,
     type FtState,
     type PoolBlock,
@@ -19,7 +20,7 @@ export function uid(prefix = 'b'): string {
 }
 
 export function createEmptyState(now: number): FtState {
-    return { dayKey: dateKey(now), tower: [], pool: [], history: [] };
+    return { dayKey: dateKey(now), tower: [], pool: [], history: [], lastActiveAt: now };
 }
 
 interface SplitTower {
@@ -44,13 +45,15 @@ function joinTower(done: TowerBlock[], current: TowerBlock | null, planned: Towe
     return current ? [...done, current, ...planned] : [...done, ...planned];
 }
 
-/** Bank the running current block's elapsed seconds at `now`, keeping it running. */
+/** Record a heartbeat without shifting the current run's real start timestamp. */
 export function snapshotCurrent(state: FtState, now: number): void {
-    const current = state.tower.find((block) => block.status === 'current');
-    if (!current) return;
-    const elapsed = currentElapsedSec(current, now);
-    current.elapsedSec = elapsed;
-    current.runningSince = now;
+    state.lastActiveAt = now;
+}
+
+function cleanLink(value: unknown): string | undefined {
+    if (typeof value !== 'string') return undefined;
+    const trimmed = value.trim().replace(/^\[\[/, '').replace(/\]\]$/, '').trim();
+    return trimmed ? trimmed.slice(0, 300) : undefined;
 }
 
 /** Move a pending pool block into the tower's planned (reserved) section. */
@@ -64,9 +67,10 @@ export function schedulePoolBlock(state: FtState, poolId: string, position?: num
         title: poolBlock.title,
         kind: 'focus',
         quadrant: poolBlock.quadrant,
-        plannedSec: Math.max(60, poolBlock.remainingSec),
+        plannedSec: Math.max(1, poolBlock.remainingSec),
         doneSec: poolBlock.doneSec,
         status: 'planned',
+        ...(poolBlock.noteLink ? { noteLink: poolBlock.noteLink } : {}),
     };
     const at = typeof position === 'number' && Number.isFinite(position)
         ? Math.min(planned.length, Math.max(0, Math.trunc(position)))
@@ -78,16 +82,18 @@ export function schedulePoolBlock(state: FtState, poolId: string, position?: num
 
 export function addPoolBlock(
     state: FtState,
-    input: { title: string; minutes: number; quadrant: Quadrant; presetId?: string },
+    input: { title: string; minutes: number; quadrant: Quadrant; presetId?: string; noteLink?: string },
 ): PoolBlock {
     const title = input.title.trim();
     const minutes = Number.isFinite(input.minutes) ? Math.min(1440, Math.max(1, Math.round(input.minutes))) : 25;
+    const noteLink = cleanLink(input.noteLink);
     const block: PoolBlock = {
         id: uid('p'),
         title: title || 'Untitled',
         quadrant: input.quadrant,
         remainingSec: minutes * 60,
         doneSec: 0,
+        ...(noteLink ? { noteLink } : {}),
     };
     state.pool.push(block);
     return block;
@@ -96,16 +102,59 @@ export function addPoolBlock(
 export function updatePoolBlock(
     state: FtState,
     id: string,
-    patch: { title?: string; minutes?: number; quadrant?: Quadrant },
+    patch: { title?: string; minutes?: number; quadrant?: Quadrant; noteLink?: string },
 ): PoolBlock | null {
     const block = state.pool.find((item) => item.id === id);
     if (!block) return null;
     if (typeof patch.title === 'string' && patch.title.trim()) block.title = patch.title.trim();
     if (typeof patch.minutes === 'number' && Number.isFinite(patch.minutes)) {
-        block.remainingSec = Math.min(1440, Math.max(1, Math.round(patch.minutes))) * 60;
+        block.remainingSec = Math.max(1, Math.min(1440 * 60, Math.round(patch.minutes * 60)));
     }
     if (patch.quadrant && QUADRANTS.includes(patch.quadrant)) block.quadrant = patch.quadrant;
+    if ('noteLink' in patch) {
+        const link = cleanLink(patch.noteLink);
+        if (link) block.noteLink = link;
+        else delete block.noteLink;
+    }
     return block;
+}
+
+/** Move a pool card earlier (-1) or later (+1) within its quadrant. */
+export function movePoolItem(state: FtState, id: string, delta: number): boolean {
+    const index = state.pool.findIndex((block) => block.id === id);
+    if (index < 0 || delta === 0) return false;
+    const block = state.pool[index];
+    const othersInQuadrant = state.pool.filter((item) => item.quadrant === block.quadrant && item.id !== id);
+    const currentPos = state.pool.slice(0, index).filter((item) => item.quadrant === block.quadrant).length;
+    const targetPos = Math.min(othersInQuadrant.length, Math.max(0, currentPos + Math.trunc(delta)));
+    if (targetPos === currentPos) return false;
+    state.pool.splice(index, 1);
+    const anchor = othersInQuadrant[targetPos];
+    if (anchor) {
+        state.pool.splice(state.pool.indexOf(anchor), 0, block);
+    } else {
+        const lastSame = state.pool.reduce((acc, item, i) => (item.quadrant === block.quadrant ? i : acc), -1);
+        state.pool.splice(lastSame >= 0 ? lastSame + 1 : state.pool.length, 0, block);
+    }
+    return true;
+}
+
+/** Place a pool card into a quadrant before `beforeId`, or at the end of that quadrant. */
+export function placePoolItem(state: FtState, id: string, targetQuadrant: Quadrant, beforeId?: string | null): boolean {
+    const index = state.pool.findIndex((block) => block.id === id);
+    if (index < 0 || !QUADRANTS.includes(targetQuadrant)) return false;
+    const [block] = state.pool.splice(index, 1);
+    block.quadrant = targetQuadrant;
+    if (beforeId && beforeId !== id) {
+        const anchorIndex = state.pool.findIndex((item) => item.id === beforeId && item.quadrant === targetQuadrant);
+        if (anchorIndex >= 0) {
+            state.pool.splice(anchorIndex, 0, block);
+            return true;
+        }
+    }
+    const lastSame = state.pool.reduce((acc, item, i) => (item.quadrant === targetQuadrant ? i : acc), -1);
+    state.pool.splice(lastSame >= 0 ? lastSame + 1 : state.pool.length, 0, block);
+    return true;
 }
 
 export function removePoolBlock(state: FtState, id: string): boolean {
@@ -118,6 +167,8 @@ export function removePoolBlock(state: FtState, id: string): boolean {
 export interface PauseResult {
     done: TowerBlock | null;
     plannedRemainder: TowerBlock | null;
+    /** True whenever a current block was removed, even if it ran for <1s. */
+    hadCurrent: boolean;
 }
 
 /**
@@ -131,7 +182,8 @@ export interface PauseResult {
  */
 function pauseCurrentInternal(state: FtState, now: number): PauseResult {
     const { done, current, planned } = splitTower(state.tower);
-    if (!current) return { done: null, plannedRemainder: null };
+    state.lastActiveAt = now;
+    if (!current) return { done: null, plannedRemainder: null, hadCurrent: false };
     const elapsedSec = currentElapsedSec(current, now);
     const priorDone = Math.max(0, current.doneSec ?? 0);
     let doneBlock: TowerBlock | null = null;
@@ -140,7 +192,7 @@ function pauseCurrentInternal(state: FtState, now: number): PauseResult {
             ...current,
             status: 'done',
             actualSec: elapsedSec,
-            startedAt: now - elapsedSec * 1000,
+            startedAt: current.runningSince ?? (now - elapsedSec * 1000),
             endedAt: now,
             elapsedSec: undefined,
             runningSince: undefined,
@@ -160,26 +212,72 @@ function pauseCurrentInternal(state: FtState, now: number): PauseResult {
                 plannedSec: remainingSec,
                 doneSec: priorDone + elapsedSec,
                 status: 'planned',
+                ...(current.noteLink ? { noteLink: current.noteLink } : {}),
             };
             planned.unshift(plannedRemainder);
         }
     }
 
     state.tower = joinTower(done, null, planned);
-    return { done: doneBlock, plannedRemainder };
+    return { done: doneBlock, plannedRemainder, hadCurrent: true };
 }
 
 export function pauseCurrent(state: FtState, now: number): PauseResult {
     return pauseCurrentInternal(state, now);
 }
 
-/** Give a running (usually overtime) block a fresh extension in seconds from now. */
+/** Add seconds to the remaining estimate of the running block (stacks on repeat). */
 export function extendCurrent(state: FtState, seconds: number, now: number): boolean {
     const current = state.tower.find((block) => block.status === 'current');
-    if (!current || !Number.isFinite(seconds) || seconds <= 0) return false;
+    const addSec = Math.round(Number.isFinite(seconds) ? seconds : 0);
+    if (!current || addSec < 1) return false;
     const elapsedSec = currentElapsedSec(current, now);
-    current.plannedSec = elapsedSec + Math.round(seconds);
+    current.plannedSec = Math.max(current.plannedSec, elapsedSec) + addSec;
+    state.lastActiveAt = now;
     return true;
+}
+
+/**
+ * Lock the elapsed segment and put a continuation at the END of the reserved
+ * queue. Remaining estimate is used when present; overtime blocks get
+ * `fallbackEstimateSec` so the task can genuinely be moved later.
+ */
+export function deferCurrent(state: FtState, now: number, fallbackEstimateSec = 15 * 60): { done: TowerBlock | null; deferred: TowerBlock | null } {
+    const { done, current, planned } = splitTower(state.tower);
+    if (!current) return { done: null, deferred: null };
+    const elapsedSec = Math.max(0, currentElapsedSec(current, now));
+    let doneBlock: TowerBlock | null = null;
+    if (elapsedSec >= 1) {
+        doneBlock = {
+            ...current,
+            status: 'done',
+            actualSec: elapsedSec,
+            startedAt: current.runningSince ?? (now - elapsedSec * 1000),
+            endedAt: now,
+            doneSec: undefined,
+            elapsedSec: undefined,
+            runningSince: undefined,
+        };
+        done.push(doneBlock);
+    }
+    const remainingSec = current.plannedSec - elapsedSec;
+    const nextSec = remainingSec > 0.5
+        ? remainingSec
+        : Math.max(1, Math.round(Number.isFinite(fallbackEstimateSec) ? fallbackEstimateSec : 15 * 60));
+    const continuation: TowerBlock = {
+        id: uid('p'),
+        title: current.title,
+        kind: current.kind,
+        quadrant: current.quadrant,
+        plannedSec: nextSec,
+        doneSec: Math.max(0, current.doneSec ?? 0) + (doneBlock?.actualSec ?? 0),
+        status: 'planned',
+        ...(current.noteLink ? { noteLink: current.noteLink } : {}),
+    };
+    planned.push(continuation);
+    state.tower = joinTower(done, null, planned);
+    state.lastActiveAt = now;
+    return { done: doneBlock, deferred: continuation };
 }
 
 /** Finish the running block now; everything elapsed is locked in as done. */
@@ -191,13 +289,15 @@ export function completeCurrent(state: FtState, now: number): TowerBlock | null 
         ...current,
         status: 'done',
         actualSec: elapsedSec,
-        startedAt: now - elapsedSec * 1000,
+        startedAt: current.runningSince ?? (now - elapsedSec * 1000),
         endedAt: now,
+        doneSec: undefined,
         elapsedSec: undefined,
         runningSince: undefined,
     };
     done.push(doneBlock);
     state.tower = joinTower(done, null, planned);
+    state.lastActiveAt = now;
     return doneBlock;
 }
 
@@ -213,13 +313,15 @@ export function startPoolBlock(state: FtState, poolId: string, now: number): boo
         title: poolBlock.title,
         kind: 'focus',
         quadrant: poolBlock.quadrant,
-        plannedSec: Math.max(60, poolBlock.remainingSec),
+        plannedSec: Math.max(1, poolBlock.remainingSec),
         doneSec: poolBlock.doneSec,
         status: 'current',
         elapsedSec: 0,
         runningSince: now,
+        ...(poolBlock.noteLink ? { noteLink: poolBlock.noteLink } : {}),
     };
     state.tower = joinTower(done, current, planned);
+    state.lastActiveAt = now;
     return true;
 }
 
@@ -242,22 +344,27 @@ export function startTowerBlock(state: FtState, id: string, now: number): boolea
         endedAt: undefined,
     };
     state.tower = joinTower(done, current, planned);
+    state.lastActiveAt = now;
     return true;
 }
 
 export function setPlannedOrder(state: FtState, orderedIds: string[]): boolean {
     const { done, current, planned } = splitTower(state.tower);
-    const byId = new Map(planned.map((block) => [block.id, block]));
+    const used = new Set<string>();
     const next: TowerBlock[] = [];
     for (const id of orderedIds) {
-        const block = byId.get(id);
+        if (used.has(id)) continue;
+        const block = planned.find((item) => item.id === id);
         if (block) {
             next.push(block);
-            byId.delete(id);
+            used.add(id);
         }
     }
     for (const block of planned) {
-        if (byId.has(block.id)) next.push(block);
+        if (!used.has(block.id)) {
+            used.add(block.id);
+            next.push(block);
+        }
     }
     state.tower = joinTower(done, current, next);
     return true;
@@ -276,23 +383,19 @@ export function movePlanned(state: FtState, id: string, delta: number): boolean 
     return true;
 }
 
-/** Move a reserved focus block back into a quadrant. */
+/** Move a reserved focus block back into a quadrant (breaks are never deleted this way). */
 export function returnPlannedToPool(state: FtState, id: string, targetQuadrant?: Quadrant): boolean {
     const { done, current, planned } = splitTower(state.tower);
     const index = planned.findIndex((block) => block.id === id);
-    if (index < 0) return false;
+    if (index < 0 || planned[index].kind !== 'focus') return false;
     const [block] = planned.splice(index, 1);
-    if (block.kind !== 'focus') {
-        // Breaks have no quadrant pool; dropping one back simply removes it.
-        state.tower = joinTower(done, current, planned);
-        return true;
-    }
     state.pool.push({
         id: block.id,
         title: block.title,
         quadrant: targetQuadrant ?? block.quadrant ?? 'q1',
-        remainingSec: Math.max(60, block.plannedSec),
+        remainingSec: Math.max(1, block.plannedSec),
         doneSec: Math.max(0, block.doneSec ?? 0),
+        ...(block.noteLink ? { noteLink: block.noteLink } : {}),
     });
     state.tower = joinTower(done, current, planned);
     return true;
@@ -310,18 +413,32 @@ export function removePlannedBlock(state: FtState, id: string): boolean {
 export function updatePlannedBlock(
     state: FtState,
     id: string,
-    patch: { title?: string; minutes?: number; quadrant?: Quadrant },
+    patch: { title?: string; minutes?: number; quadrant?: Quadrant; noteLink?: string },
 ): TowerBlock | null {
     const block = state.tower.find((item) => item.id === id && item.status === 'planned');
     if (!block) return null;
     if (typeof patch.title === 'string' && patch.title.trim()) block.title = patch.title.trim();
     if (typeof patch.minutes === 'number' && Number.isFinite(patch.minutes)) {
-        block.plannedSec = Math.min(1440, Math.max(1, Math.round(patch.minutes))) * 60;
+        block.plannedSec = Math.max(1, Math.min(1440 * 60, Math.round(patch.minutes * 60)));
     }
     if (block.kind === 'focus' && patch.quadrant && QUADRANTS.includes(patch.quadrant)) {
         block.quadrant = patch.quadrant;
     }
+    if ('noteLink' in patch) {
+        const link = cleanLink(patch.noteLink);
+        if (link) block.noteLink = link;
+        else delete block.noteLink;
+    }
     return block;
+}
+
+/** Retiming a single planned break without changing global settings. */
+export function updatePlannedBreakDuration(state: FtState, id: string, minutes: number): boolean {
+    if (!Number.isFinite(minutes)) return false;
+    const block = state.tower.find((item) => item.id === id && item.status === 'planned' && item.kind !== 'focus');
+    if (!block) return false;
+    block.plannedSec = Math.round(Math.min(240, Math.max(1, minutes)) * 60);
+    return true;
 }
 
 function plannedDurationForCooldown(block: TowerBlock): number {
@@ -337,7 +454,10 @@ export interface BreakEligibility {
     lowerWorkSec: number;
     upperWorkSec: number;
     blockedSide: 'lower' | 'upper' | null;
-    /** Extra work minutes still needed before a break can be inserted. */
+    /** Extra work seconds still needed on each failing side. */
+    lowerNeededSec: number;
+    upperNeededSec: number;
+    /** Max of both sides (kept for backwards-compatible summary text). */
     neededSec: number;
 }
 
@@ -376,6 +496,8 @@ function eligibilityAt(
             lowerWorkSec,
             upperWorkSec,
             blockedSide: null,
+            lowerNeededSec: 0,
+            upperNeededSec: 0,
             neededSec: 0,
         };
     }
@@ -403,23 +525,18 @@ function eligibilityAt(
         upperWorkSec += plannedDurationForCooldown(block);
     }
 
-    let blockedSide: 'lower' | 'upper' | null = null;
-    let neededSec = 0;
-    if (hasLowerBreak && lowerAtBreak < requiredSec) {
-        blockedSide = 'lower';
-        neededSec = Math.max(neededSec, requiredSec - lowerAtBreak);
-    }
-    if (hasUpperBreak && upperAtBreak < requiredSec) {
-        if (!blockedSide) blockedSide = 'upper';
-        neededSec = Math.max(neededSec, requiredSec - upperAtBreak);
-    }
+    const lowerNeededSec = hasLowerBreak ? Math.max(0, requiredSec - lowerAtBreak) : 0;
+    const upperNeededSec = hasUpperBreak ? Math.max(0, requiredSec - upperAtBreak) : 0;
+    const blockedSide = lowerNeededSec > 0 ? 'lower' : upperNeededSec > 0 ? 'upper' : null;
     return {
         allowed: blockedSide === null,
         requiredSec,
         lowerWorkSec,
         upperWorkSec,
         blockedSide,
-        neededSec,
+        lowerNeededSec,
+        upperNeededSec,
+        neededSec: Math.max(lowerNeededSec, upperNeededSec),
     };
 }
 
@@ -468,15 +585,17 @@ export function insertBreak(
     return breakBlock;
 }
 
-const MAX_HISTORY_RECORDS = 400;
+const MAX_DETAIL_RECORDS = 400;
+const MAX_DAYS_RANGE = 10000;
 
-function pruneHistory(state: FtState): void {
-    if (state.history.length > MAX_HISTORY_RECORDS) {
-        state.history = state.history
-            .slice()
-            .sort((a, b) => a.date.localeCompare(b.date))
-            .slice(-MAX_HISTORY_RECORDS);
-    }
+/** Keep daily summaries indefinitely; only trim heavy block lists older than 400 entries. */
+export function pruneHistoryDetails(records: DayRecord[]): DayRecord[] {
+    const sorted = records.slice().sort((a, b) => a.date.localeCompare(b.date));
+    const trimBefore = Math.max(0, sorted.length - MAX_DETAIL_RECORDS);
+    return sorted.map((record, index) => {
+        if (index >= trimBefore || record.blocks.length === 0) return record;
+        return { ...record, blocks: [], detailPruned: true };
+    });
 }
 
 function recordFromBlocks(date: string, blocks: TowerBlock[], settings: Settings): DayRecord {
@@ -492,32 +611,254 @@ function recordFromBlocks(date: string, blocks: TowerBlock[], settings: Settings
     };
 }
 
+function upsertHistoryRecord(state: FtState, incoming: DayRecord, settings: Settings): void {
+    const existingIndex = state.history.findIndex((record) => record.date === incoming.date);
+    if (existingIndex < 0) {
+        state.history.push(incoming);
+    } else {
+        const existing = state.history[existingIndex];
+        if (!existing.detailPruned) {
+            const seen = new Set<string>();
+            const merged: TowerBlock[] = [];
+            for (const block of [...existing.blocks, ...incoming.blocks]) {
+                if (seen.has(block.id)) continue;
+                seen.add(block.id);
+                merged.push({ ...block });
+            }
+            state.history[existingIndex] = recordFromBlocks(incoming.date, merged, settings);
+        } else {
+            state.history[existingIndex] = incoming;
+        }
+    }
+    state.history = pruneHistoryDetails(state.history);
+}
+
+function localMidnightMs(key: string, nextDay = false): number {
+    const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(key);
+    if (!match) return NaN;
+    return new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]) + (nextDay ? 1 : 0), 0, 0, 0, 0).getTime();
+}
+
+/** Explicit done block for one continuous wall-clock segment. */
+function makeSegmentDone(current: TowerBlock, segmentEndMs: number): TowerBlock | null {
+    const segmentStartMs = (current.runningSince ?? segmentEndMs) - Math.max(0, current.elapsedSec ?? 0) * 1000;
+    const endMs = Math.max(segmentStartMs, segmentEndMs);
+    const actualSec = Math.max(0, (endMs - segmentStartMs) / 1000);
+    if (actualSec < 1) return null;
+    return {
+        id: current.id,
+        title: current.title,
+        kind: current.kind,
+        ...(current.quadrant ? { quadrant: current.quadrant } : {}),
+        plannedSec: current.plannedSec,
+        status: 'done',
+        actualSec,
+        startedAt: segmentStartMs,
+        endedAt: endMs,
+        ...(current.noteLink ? { noteLink: current.noteLink } : {}),
+    };
+}
+
 /**
- * Roll the active day over when the calendar date changes.
- *
- * Midnight ends the day completely: the running block is frozen, completed
- * blocks are archived into history, and the whole board (tower, reserved
- * blocks and quadrant pool) is cleared so the new day starts fresh. Presets
- * and settings are kept.
+ * On startup resume a same-day run without folding pre-close work into a false
+ * interval: bank the pre-close active span as a done segment ending at the last
+ * heartbeat, then start a fresh segment at `now` for the remaining estimate.
  */
-export function archiveIfNeeded(state: FtState, settings: Settings, now: number): boolean {
+export function resumeCurrentAfterLoad(state: FtState, now: number): boolean {
+    const { done, current, planned } = splitTower(state.tower);
+    const savedLastActive = state.lastActiveAt;
+    state.lastActiveAt = now;
+    if (!current) return false;
+    const segmentEnd = savedLastActive !== undefined
+        ? Math.min(now, savedLastActive)
+        : (current.runningSince ?? now);
+    const doneBlock = makeSegmentDone(current, segmentEnd);
+    const workedSec = doneBlock?.actualSec ?? 0;
+    if (doneBlock) done.push(doneBlock);
+    const remainingSec = current.plannedSec - workedSec;
+    let nextCurrent: TowerBlock | null = null;
+    if (remainingSec > 0.5) {
+        nextCurrent = {
+            id: uid('c'),
+            title: current.title,
+            kind: current.kind,
+            ...(current.quadrant ? { quadrant: current.quadrant } : {}),
+            plannedSec: remainingSec,
+            doneSec: Math.max(0, current.doneSec ?? 0) + workedSec,
+            status: 'current',
+            elapsedSec: 0,
+            runningSince: now,
+            ...(current.noteLink ? { noteLink: current.noteLink } : {}),
+        };
+    }
+    state.tower = joinTower(done, nextCurrent, planned);
+    return true;
+}
+
+/**
+ * Roll forward only when the local calendar date advances. Midnight still clears
+ * the tower and quadrants (by design), while archiving done time up to local
+ * midnight and collecting all unfinished focus tasks into a carry-over offer.
+ */
+export function archiveIfNeeded(
+    state: FtState,
+    settings: Settings,
+    now: number,
+    lastActiveOverride?: number,
+): boolean {
     const today = dateKey(now);
     if (!state.dayKey) {
         state.dayKey = today;
+        state.lastActiveAt = now;
         return false;
     }
     if (state.dayKey === today) return false;
+    // System clock / timezone moved backward: never wipe or re-date the board.
+    if (state.dayKey > today) return false;
 
-    if (state.tower.some((block) => block.status === 'current')) pauseCurrent(state, now);
-    const { done } = splitTower(state.tower);
-    if (done.length > 0) {
-        state.history.push(recordFromBlocks(state.dayKey, done, settings));
+    const nextMidnight = localMidnightMs(state.dayKey, true);
+    if (!Number.isFinite(nextMidnight)) {
+        state.dayKey = today;
+        state.lastActiveAt = now;
+        return false;
+    }
+    const boundaryMs = Math.min(nextMidnight, now);
+    const freezeAt = lastActiveOverride !== undefined && Number.isFinite(lastActiveOverride)
+        ? Math.min(boundaryMs, lastActiveOverride)
+        : boundaryMs;
+
+    const { done, current, planned } = splitTower(state.tower);
+    const items: CarryOverItem[] = [];
+    let workedBeforeBoundarySec = 0;
+    if (current) {
+        const doneBlock = makeSegmentDone(current, freezeAt);
+        workedBeforeBoundarySec = doneBlock?.actualSec ?? 0;
+        if (doneBlock) done.push(doneBlock);
+        if (current.kind === 'focus') {
+            const remainingSec = current.plannedSec - workedBeforeBoundarySec;
+            if (remainingSec > 0.5) {
+                items.push({
+                    id: uid('c'),
+                    title: current.title,
+                    quadrant: current.quadrant ?? 'q1',
+                    remainingSec,
+                    doneSec: Math.max(0, current.doneSec ?? 0) + workedBeforeBoundarySec,
+                    ...(current.noteLink ? { noteLink: current.noteLink } : {}),
+                });
+            }
+        }
+    }
+    for (const block of planned) {
+        if (block.kind !== 'focus') continue;
+        items.push({
+            id: uid('p'),
+            title: block.title,
+            quadrant: block.quadrant ?? 'q1',
+            remainingSec: block.plannedSec,
+            doneSec: Math.max(0, block.doneSec ?? 0),
+            ...(block.noteLink ? { noteLink: block.noteLink } : {}),
+        });
+    }
+    for (const block of state.pool) {
+        items.push({
+            id: uid('p'),
+            title: block.title,
+            quadrant: block.quadrant,
+            remainingSec: block.remainingSec,
+            doneSec: Math.max(0, block.doneSec),
+            ...(block.noteLink ? { noteLink: block.noteLink } : {}),
+        });
+    }
+
+    const previousOfferItems = state.carryOver?.items ?? [];
+    if (previousOfferItems.length > 0 || items.length > 0) {
+        const seen = new Set<string>();
+        const mergedItems: CarryOverItem[] = [];
+        for (const item of [...previousOfferItems, ...items]) {
+            if (seen.has(item.id)) continue;
+            seen.add(item.id);
+            mergedItems.push(item);
+        }
+        state.carryOver = { date: previousOfferItems.length > 0 && state.carryOver ? state.carryOver.date : state.dayKey, items: mergedItems };
+    } else {
+        state.carryOver = undefined;
+    }
+
+    const chronologicalDone = done.slice().sort((a, b) => (a.startedAt ?? 0) - (b.startedAt ?? 0));
+    if (chronologicalDone.length > 0) {
+        upsertHistoryRecord(state, recordFromBlocks(state.dayKey, chronologicalDone, settings), settings);
     }
     state.tower = [];
     state.pool = [];
     state.dayKey = today;
-    pruneHistory(state);
+    state.lastActiveAt = now;
     return true;
+}
+
+/** Exclude long inactive/sleep spans by cutting the active segment at the last tick. */
+export function handleSuspendGap(
+    state: FtState,
+    now: number,
+    lastTickAt: number,
+    thresholdSec = 120,
+    resumeFocus = true,
+): boolean {
+    const { done, current, planned } = splitTower(state.tower);
+    if (!current || !Number.isFinite(lastTickAt) || now - lastTickAt <= thresholdSec * 1000) {
+        state.lastActiveAt = now;
+        return false;
+    }
+    const doneBlock = makeSegmentDone(current, lastTickAt);
+    const workedSec = doneBlock?.actualSec ?? 0;
+    if (doneBlock) done.push(doneBlock);
+    const remainingSec = current.plannedSec - workedSec;
+    let nextCurrent: TowerBlock | null = null;
+    if (resumeFocus && current.kind === 'focus' && remainingSec > 0.5) {
+        nextCurrent = {
+            id: uid('c'),
+            title: current.title,
+            kind: current.kind,
+            quadrant: current.quadrant ?? 'q1',
+            plannedSec: remainingSec,
+            doneSec: Math.max(0, current.doneSec ?? 0) + workedSec,
+            status: 'current',
+            elapsedSec: 0,
+            runningSince: now,
+            ...(current.noteLink ? { noteLink: current.noteLink } : {}),
+        };
+    }
+    state.tower = joinTower(done, nextCurrent, planned);
+    state.lastActiveAt = now;
+    return true;
+}
+
+/** Bring offered unfinished items into today's quadrant pool. */
+export function acceptCarryOver(state: FtState): number {
+    const offer = state.carryOver;
+    if (!offer || offer.items.length === 0) {
+        state.carryOver = undefined;
+        return 0;
+    }
+    const existingIds = new Set(state.pool.map((block) => block.id));
+    for (const item of offer.items) {
+        let id = item.id;
+        while (existingIds.has(id)) id = uid('p');
+        existingIds.add(id);
+        state.pool.push({
+            id,
+            title: item.title,
+            quadrant: item.quadrant,
+            remainingSec: Math.max(1, item.remainingSec),
+            doneSec: Math.max(0, item.doneSec),
+            ...(item.noteLink ? { noteLink: item.noteLink } : {}),
+        });
+    }
+    state.carryOver = undefined;
+    return offer.items.length;
+}
+
+export function dismissCarryOver(state: FtState): void {
+    state.carryOver = undefined;
 }
 
 export interface AchievementStats {
@@ -555,9 +896,9 @@ export interface DayBar {
     mixedColor: string | null;
 }
 
-/** Last `days` calendar days (oldest first), with today computed live. */
+/** Last `days` calendar days (oldest first), with today computed live when current. */
 export function lastNDays(state: FtState, settings: Settings, now: number, days: number): DayBar[] {
-    const count = Math.min(90, Math.max(1, Math.round(days || 7)));
+    const count = Math.min(MAX_DAYS_RANGE, Math.max(1, Math.round(Number.isFinite(days) ? days : 7)));
     const byDate = new Map(state.history.map((record) => [record.date, record]));
     const todayKey = dateKey(now);
     const todaySummary: DaySummary = summarizeDoneBlocks(state.tower, settings);
@@ -567,7 +908,8 @@ export function lastNDays(state: FtState, settings: Settings, now: number, days:
         day.setHours(12, 0, 0, 0);
         day.setDate(day.getDate() - offset);
         const key = dateKey(day);
-        if (key === todayKey) {
+        const record = byDate.get(key);
+        if (key === todayKey && state.dayKey === todayKey) {
             bars.push({
                 date: key,
                 isToday: true,
@@ -579,15 +921,18 @@ export function lastNDays(state: FtState, settings: Settings, now: number, days:
             });
             continue;
         }
-        const record = byDate.get(key);
+        // Recompute from stored blocks when available so scores/colors match current settings everywhere.
+        const summary = record && !record.detailPruned && record.blocks.length > 0
+            ? summarizeDoneBlocks(record.blocks, settings)
+            : null;
         bars.push({
             date: key,
             isToday: false,
-            focusSec: record?.focusSec ?? 0,
-            breakSec: record?.breakSec ?? 0,
-            score: record?.score ?? 0,
-            quadrantSec: record?.quadrantSec ?? { q1: 0, q2: 0, q3: 0, q4: 0 },
-            mixedColor: record?.mixedColor ?? null,
+            focusSec: summary ? summary.focusSec : (record?.focusSec ?? 0),
+            breakSec: summary ? summary.breakSec : (record?.breakSec ?? 0),
+            score: summary ? summary.score : (record?.score ?? 0),
+            quadrantSec: summary ? summary.quadrantSec : (record?.quadrantSec ?? { q1: 0, q2: 0, q3: 0, q4: 0 }),
+            mixedColor: summary ? summary.mixedColor : (record?.mixedColor ?? null),
         });
     }
     return bars;

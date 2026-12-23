@@ -21,6 +21,23 @@ export interface PoolBlock {
     remainingSec: number;
     /** Actual time already spent on this task in earlier paused segments. */
     doneSec: number;
+    /** Optional vault note link opened by the task's link button. */
+    noteLink?: string;
+}
+
+export interface CarryOverItem {
+    id: string;
+    title: string;
+    quadrant: Quadrant;
+    remainingSec: number;
+    doneSec: number;
+    noteLink?: string;
+}
+
+export interface CarryOverOffer {
+    /** The day the unfinished items came from. */
+    date: string;
+    items: CarryOverItem[];
 }
 
 /**
@@ -47,6 +64,8 @@ export interface TowerBlock {
     elapsedSec?: number;
     /** Current block: epoch ms when the running clock last started. */
     runningSince?: number;
+    /** Optional vault note link carried through pool/planned/current/done. */
+    noteLink?: string;
 }
 
 export interface DayRecord {
@@ -57,6 +76,8 @@ export interface DayRecord {
     score: number;
     quadrantSec: Record<Quadrant, number>;
     mixedColor: string | null;
+    /** True once old block detail arrays were trimmed to keep daily aggregates. */
+    detailPruned?: boolean;
 }
 
 export interface FtState {
@@ -64,6 +85,10 @@ export interface FtState {
     tower: TowerBlock[];
     pool: PoolBlock[];
     history: DayRecord[];
+    /** Last heartbeat timestamp used to avoid counting sleep/downtime. */
+    lastActiveAt?: number;
+    /** Offer to bring yesterday's unfinished tasks back (board still resets at midnight). */
+    carryOver?: CarryOverOffer;
 }
 
 export interface Settings {
@@ -93,6 +118,14 @@ export interface Settings {
     autoBreakAfterComplete: boolean;
     /** Keep a time-tower view in the right sidebar. */
     sidebarView: boolean;
+    /** Color of finished tower bricks: daily blend or per-quadrant. */
+    doneColorMode: 'blend' | 'quadrant';
+    /** Timeline window: around today's activity or full 24 hours. */
+    timelineWindow: 'active' | 'full';
+    /** Folder for exported tower Markdown notes (empty = vault root). */
+    journalFolder: string;
+    /** Write the day's tower note automatically before midnight rollover. */
+    journalAutoSave: boolean;
     lastSeenVersion: string;
     presets: PresetBlock[];
 }

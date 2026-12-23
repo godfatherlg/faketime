@@ -11,9 +11,13 @@ if (-not (Test-Path $helper)) { throw "Cleanup helper not found: $helper" }
 & node $helper $Port
 if ($LASTEXITCODE -ne 0) { throw "Could not close the test tabs (node exit $LASTEXITCODE)." }
 if ($CloseWindow) {
-    $pattern = 'fakecard-test-profile|remote-debugging-port=' + [regex]::Escape([string]$Port)
+    # Match BOTH the dedicated profile AND the requested CDP port (never kill a sibling test instance).
+    $portPattern = '--remote-debugging-port=' + [regex]::Escape([string]$Port) + '\b'
     $procs = Get-CimInstance Win32_Process -Filter "Name='Obsidian.exe'" |
-        Where-Object { $_.CommandLine -match $pattern }
+        Where-Object {
+            $cmd = $_.CommandLine
+            $cmd -and $cmd.Contains('fakecard-test-profile') -and ($cmd -match $portPattern)
+        }
     foreach ($proc in $procs) {
         Stop-Process -Id $proc.ProcessId -Force -ErrorAction SilentlyContinue
     }
