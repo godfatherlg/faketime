@@ -1,47 +1,48 @@
 # faketime
 
-一个 Obsidian 积木式时间安排插件：把今天**真实做过的事**从下往上垒成一座主塔，把待做事项分进四个优先级象限（像树枝一样排在主塔两侧，用虚线连到主塔），随时拖动、暂停、插入休息，并实时看到「预计几点全部做完」。
+[English](README.md) | [中文](README.zh-CN.md)
 
-A building-block day planner for Obsidian: stack what you actually did into a main tower, park upcoming blocks in four priority quadrants linked to the tower by dashed branches, and see the estimated finish time update live.
+A building-block time planner for Obsidian: stack what you actually did from bottom to top into a main tower, sort upcoming tasks into four priority quadrants whose tapered colour ribbons converge on the tower's now line, drag, pause, insert breaks, and see when everything will be finished.
 
-## 功能
+## Features
 
-- **主塔**：从下往上的真实时钟时间轴（每小时刻度，跨天刻度带 `+1 / -1`）。已完成块、当前块和预留块都按真实钟点落在轴上；默认自动把「现在」时间线保持视口正中，自动回中默认为每 **5 分钟**一次（设置里可改间隔，开始/暂停/改尺寸仍立即居中；可关闭自动跟随），可手动滚动查看其它时间段，点「⌖」回到现在；顶部「▼ / ▲」快速跳到上一块 / 下一块预留块。块多了可上下滚动；拖进主塔只会预留，必须点「▶ 开始」才计时。
-- **矮块可读性**：时间轴上的块高度较小时自动切换紧凑模式（隐藏第二行和起止时间），再矮则只显示标题，极薄（如 1 分钟）只显示色条；悬停提示仍可看到完整起止时间与详情，文字不重叠。
-- **高度计 / 标准高度**：主塔右侧有一条高度计，实时显示今日混色得分相对「标准高度」的比例；标准高度按你设置的小时数 × **重要不紧急**象限分值（默认 8 小时 × 0.9 = 432 分，也就是“每天 8 小时重要不紧急工作”的标准），小时数可在设置里改，不写死。
-- **四象限**：重要且紧急（左上）、重要不紧急（右上）、紧急不重要（左下）、不重要不紧急（右下），分别用红 / 橙 / 紫 / 灰作默认颜色，用虚线连到主塔边框。
-- **待做块**：支持名称、分钟数、象限；点「排入」预留到主塔，点「现在做」立刻开始；支持拖拽排序（带插入指示线）、拖入象限改分类。双击可编辑。
-- **暂停与切换**：点「暂停」或开始另一块（新事件「现在做」、预设块、预留块或休息块）时，已经做过的时间作为实心块留在主塔；未做完的当前块默认放到**主塔预留第一位**（保留原象限色、带已做阴影），方便保持专注、回来优先继续做完。想把它放回象限时，可点预留块的「↩ 放回」或拖到任意象限；恢复后继续累积。
-- **完成**：当前块点「完成」表示这件事做完了，实际时间锁定进主塔，剩余预估不再退回象限。
-- **预设与休息**：预设块带所属象限，显示在对应象限右侧的小积木架上：点一下直接加入该象限，也可拖到主塔直接预留。短休 / 长休以小块放在顶部托盘，点击在选中块后插入，否则放末尾；预设可在弹窗里增删改并改象限。
-- **休息冷却**：设置里可开启「两次休息之间最少工作分钟数」，默认关闭；开启后未达到间隔时顶部的短休 / 长休小块会变灰、不可插入，悬停或点击会提示还差多少分钟工作。
-- **到点提醒**：块到达预计时长时，可分别开关「快闪提示」与「响铃提示」（默认快闪闪一下，声音可开）；响铃可设音量与音色（清脆/柔和），设置页有「试听提示音」；另可开启「完成专注块后自动插入短休块」。
-- **超时快捷处理**：超时后当前计时变红、卡片轻微脉冲，并出现「完成当前 / 再给 5 分钟 / 排到后面」三个快捷按钮；「再给 5 分钟」从当前时刻重新给 5 分钟并重新计时提醒。
-- **误删撤销**：删除待做块或预设后，提示条里带「撤销」按钮可恢复。
-- **移动端 / 触屏**：点选预留块后，标题下方的详情栏会固定显示开始、编辑、上移、下移、放回/删除按钮，不依赖悬停。
-- **混色与得分**：四个象限各有颜色和分值（默认 1.0 / 0.9 / 0.4 / 0.1）。已完成块按「实际分钟 × 分值」加权混合成当天的统一颜色；只有完成、暂停或修改已完成块时才重新混色。顶部得分标签和右下角状态标签都用这个混合色作背景。悬停延迟 0.9 秒后显示统一的白色提示。
-- **导出 MD**：顶部「导出 MD」把今天主塔导出为 Markdown 待办列表并复制到剪贴板。
-- **统计**：独立的统计页展示近 7 天（可在设置调整）柱状图，柱高为当天得分（有意义分钟），柱色为当天混合色，并画出标准高度参考线；另有「连续达标天数」卡片、近 7 天达标天数统计（今天尚未达标不会打断连续记录）和四象限占比堆叠条；悬停可看分类明细；**点击任意一天柱子或日期会展开当天明细**（时间块的象限、状态、时长、起止时间、得分贡献）。
-- **时间轴密度**：设置里可选紧凑 / 标准 / 宽松（2 / 4 / 6 像素每分钟），每 2 小时加粗实线、每 30 分钟小刻度；运行块进度条有轻微柔光。
-- **每日历史**：数据按天自动存档。过了午夜（0 点）当天结束：已完成块归档进历史，主塔和四象限全部清空，第二天从空白开始（预设和设置保留）。
-- **数据备份**：设置 → 数据里可「导出数据（复制 JSON）」和「导入数据（粘贴 JSON）」，备份/恢复设置、今日主塔和每日历史；导入前会提示会覆盖当前数据。
-- **侧边栏**：同一份视图复用，不是单独一套界面；设置里可开关「在右侧边栏显示时间塔」，宽度不足时自动切换紧凑布局，拖动侧边栏宽度实时重排；「回到主塔」始终打开主标签页而不是只唤出侧边栏。
-- **数据**：全部保存在插件自己的 `data.json` 中。
-- **界面**：不额外画树形背景，使用当前主题背景与纯 CSS 积木；四象限用虚线和颜色表达关系。
+- **Main tower**: a real clock timeline that grows upward from bottom to top, with hour ticks and `+1 / -1` labels for overnight hours. Finished blocks, the running block and reserved blocks sit at their actual clock times. The "now" line stays centred automatically at most once every 5 minutes by default (adjustable or switchable off; starting/pausing/resizing still centres immediately). Scroll freely, press `⌖` to jump back to now, or use `▼ / ▲` to jump to the previous or next reserved block. Dragging into the tower only reserves a block; press `▶ Start` to begin timing.
+- **Short block readability**: blocks shorter than 42 px switch to a compact single-line style (the second line and time range are hidden); shorter than 24 px keep only the title; slivers under 14 px become a colour strip. Hovering still shows full details.
+- **Height meter / standard height**: the meter to the right of the tower shows today's blended score relative to the standard height. The standard is your chosen hours × the **Important, not urgent** quadrant score (default 8 hours × 0.9 = 432 points). The hours are editable in settings and never hardcoded.
+- **Four quadrants**: Important & urgent (top-left), Important & not urgent (top-right), Urgent & not important (bottom-left), Neither (bottom-right), with red / orange / purple / grey default colours. Each quadrant sends a tapered gradient ribbon that curves toward the now line on the tower and ends at a softly glowing hub marker; the ribbons follow the now line as it moves or scrolls.
+- **Pending blocks**: name, minutes and quadrant. Press "Schedule" to reserve on the tower, or "Start now" to begin immediately. Supports drag sorting with an insertion line, dragging into a quadrant to recategorise, and double-click to edit.
+- **Pause & switch**: pressing Pause or starting another event / preset / reserved block / break keeps the elapsed part as a solid done block on the tower and puts the unfinished remainder first in the reserved queue (keeping its original quadrant colour and done-ratio shadow) so you can focus and return to finish it. Use the reserved block's `↩ Return` button or drag it to a quadrant if you prefer to put it back.
+- **Complete**: pressing Complete on the running block locks the actual elapsed time onto the tower; unused estimate no longer returns to a quadrant.
+- **Presets & breaks**: presets belong to a quadrant and appear as a small block shelf on the right side of that quadrant: click one to add it to that quadrant, or drag it onto the tower to reserve it. Short and long breaks live in the header palette; clicking inserts after the selected block or at the end. Presets can be added, edited, retimed, re-quadranted and deleted in the manager.
+- **Break cooldown**: optionally set "Minimum work between breaks" in settings (off by default). When enabled and the interval has not been met, the Short break / Long break buttons grey out and refuse insertion; hover or click explains how many work minutes are still required.
+- **Reminders & overtime**: optional flash notice and sound when a block reaches its planned time; sound supports volume, tone (bright / soft) and a "Test reminder sound" action. An optional setting inserts a short break automatically after completing a focus block. Overtime blocks turn red, pulse, and expose quick actions: Complete current, Give 5 more min, or Move to later.
+- **Gap scoring & backfill**: a header button (and command "Score unrecorded gaps") detects periods of today's elapsed timeline that no block covers. Rate each gap with a quadrant (colour) and a score from 0–5 points per minute (weight), then press Fill. Each rated gap is filled as a completed, dashed-border backfill block and blends into today's colour and score. Pressing the button later detects any new unfilled gap since the last fill (gaps shorter than 1 minute are ignored); if none exist it says there are no unrecorded gaps today.
+- **Undo**: after deleting a pending block or preset, the notice includes an Undo button (valid for the current day).
+- **Touch support**: selecting a reserved block pins its action buttons (start, edit, move up/down, return/delete) in the detail row below the title, so no hover is required.
+- **Colour blend & score**: each quadrant has a colour and score (default 1.0 / 0.9 / 0.4 / 0.1). Finished blocks blend by "actual minutes × score" into one daily colour; the header score pill and bottom-right status tag use that colour. The unified white tooltip appears after about 0.9 s of hover.
+- **Overtime & density**: timeline density is selectable in settings (compact / standard / roomy = 2 / 4 / 6 px per minute) with stronger 2-hour lines and 30-minute half-hour ticks; running progress bars and blocks get a subtle glow.
+- **Export MD**: the header "Export MD" button copies today's tower as a Markdown to-do list to the clipboard.
+- **Statistics**: a separate view charts the last N days (default 7, adjustable in settings): bar height is the day's score, bar colour is the day's blended colour, with a standard-height reference line. Cards show score, standard height, consecutive days meeting the standard, focus total, break total and reserved time; a quadrant-mix stacked bar shows category proportions. Hover shows breakdown; clicking any day's bar or date expands its block detail (quadrant, status, duration, time range, score contribution).
+- **Daily history**: data is archived daily. At midnight the day ends: completed blocks archive into history and the tower and quadrants clear for the next day (presets and settings are kept).
+- **Data backup**: Settings → Data provides Export data (copy JSON) and Import data (paste JSON) covering settings, today's tower and daily history. Import warns that it replaces current data and rejects invalid JSON.
+- **Bilingual UI & docs**: the interface automatically follows Obsidian's language (Chinese or English) with all texts translated; documentation is available as [README.md](README.md) (English) and [README.zh-CN.md](README.zh-CN.md) (Chinese).
+- **Sidebar**: the same view is reused, not a separate UI. Settings can keep a time-tower copy in the right sidebar; it adapts to narrow widths and reflows while dragging the sidebar, and "Back to tower" always opens the main tab instead of only revealing the sidebar.
+- **Storage**: all data is stored in the plugin's own `data.json`.
 
-## 使用
+## Usage
 
-1. 点击左侧功能区的时间图标，或命令面板运行 `faketime: Open time tower`，在主标签页打开时间塔。
-2. 点「新事件」或在任意象限点「+」添加待做块；可同时勾选「同时存为预设块」；新事件弹窗里可直接点「添加并现在做」，自动暂停当前块并把其剩余部分排到主塔第一位。
-3. 把块拖到主塔、点「排入」，或点「现在做」直接开始。
-4. 点顶部「短休 / 长休」插入休息块；点顶部「统计」或命令面板 `Open statistics view` 查看统计。
-5. 在插件设置页调整短休 / 长休时长、新块默认时长、休息最短间隔开关、象限颜色、分值、统计天数、标准高度小时数、到点提醒（音量/音色/试听）、自动跟随现在与居中间隔、完成后自动短休、侧边栏显示等。
+1. Click the timer ribbon icon or run `faketime: Open time tower` from the command palette to open the main tab.
+2. Press "New event" or `+` in any quadrant to add a pending block. "Add & start now" in the dialog creates and starts it immediately, auto-pausing the current block and putting its remainder first on the tower. You can also save it as a preset in the selected quadrant.
+3. Drag a block to the tower, press "Schedule", or press "Start now" to begin immediately.
+4. Use the header Short break / Long break buttons to insert breaks; open Statistics from the header or the `Open statistics view` command.
+5. Press "Gap score" whenever you notice time on today's timeline has no record, rate each gap, and fill it.
+6. Adjust break lengths, default focus minutes, break cooldown, quadrant colours/scores, stats days, standard hours, reminders (volume/tone/preview), auto-follow now and interval, auto short break, timeline density, sidebar visibility and data backup in plugin settings.
 
-## 截图 / 界面
+## Layout
 
-主界面为三列布局：左侧两格象限（重要且紧急、紧急不重要），中间主塔，右侧两格象限（重要不紧急、不重要不紧急）；窄窗口下自动改为上下布局。
+The main view uses three columns: two quadrant panels on the left (Important & urgent, Urgent & not important), the main tower in the middle, and two quadrant panels on the right (Important & not urgent, Neither). Colour ribbons from the quadrant panels converge on glowing hubs at both ends of the now line rather than running in fixed directions. Narrow windows switch to a responsive stacked / two-column layout.
 
-## 开发与测试
+## Development and tests
 
 ```powershell
 npm install
@@ -51,27 +52,22 @@ npm run check:i18n
 npm test
 ```
 
-Obsidian 内实测（使用持久化测试 profile 与 `F:\OBtest\test` 测试库，不触碰主库）：
+UI tests run in Obsidian with the shared test profile and the `F:\OBtest\test` vault (the script also enables the companion `fakecard` and `fakelink` plugins so conflicts are exercised together):
 
 ```powershell
 .\scripts\test-obsidian.ps1
-# ... 用 CDP 操作界面、截图 ...
+# ... drive the UI / take screenshots via CDP ...
 .\scripts\test-obsidian-cleanup.ps1 -Port 9222 -CloseWindow
 ```
 
-## 预留能力
+## Documentation and releasing
 
-- **导出层**：`src/exportHook.ts` 已预留纯函数接口，可把当天主塔导出为 Markdown 待办列表（`- [x] 事项 · 25m · 重要不紧急`），暂未接入界面按钮。
-- **每日历史**：`state.history` 按日期保存每天汇总（得分、混合色、分类时长、块明细），目前统计页只读取近 N 天。
+- User docs: `README.md` (English) and `README.zh-CN.md` (Chinese).
+- In-app What's New: `src/whatsNew.en.ts` and `src/whatsNew.zh-CN.ts`, selected automatically by Obsidian's language via `src/whatsNew.ts`.
+- Per-release notes: `RELEASE_NOTES.md` (English) and `RELEASE_NOTES.zh-CN.md` (Chinese); both start with `# <version>` and are combined into the GitHub release body by the workflow.
+- Settings: all setting names, descriptions, options and actions are translated in `src/i18n.ts` for both Chinese and English.
+- Releases are published by pushing a version tag matching `manifest.json`; the GitHub Actions workflow builds the plugin and attaches `main.js`, `manifest.json` and `styles.css`. The plugin is submitted to the Obsidian Community directory at https://community.obsidian.md.
 
-## 发布说明（尚未发布）
+## License
 
-发布统一走 `release.ps1` / GitHub Actions（tag 触发 `.github/workflows/release.yml`）。发布前记得同步：
-
-1. `package.json` / `manifest.json` / `versions.json`
-2. `RELEASE_NOTES.md`（首行 `# <版本号>`，中英双语）
-3. `src/whatsNew.ts` 的 `WHATS_NEW_VERSION` 与 `WHATS_NEW` 文案、`src/i18n.ts` 中对应中文
-
-## 许可
-
-MIT © 2026 godfatherlg. 见 [LICENSE](LICENSE)。
+MIT © 2026 godfatherlg. See [LICENSE](LICENSE).

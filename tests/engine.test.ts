@@ -8,6 +8,8 @@ import {
     completeCurrent,
     createEmptyState,
     extendCurrent,
+    fillTimeGaps,
+    findTodayGaps,
     insertBreak,
     lastNDays,
     movePlanned,
@@ -23,7 +25,7 @@ import {
 } from '../src/engine';
 import { createDefaultSettings, normalizePluginData } from '../src/storage';
 import type { DayBar } from '../src/engine';
-import { computeSchedule, doneShadowRatio, formatClock, standardTargetScore, summarizeDoneBlocks } from '../src/timing';
+import { blockScore, computeSchedule, doneShadowRatio, formatClock, standardTargetScore, summarizeDoneBlocks } from '../src/timing';
 import { exportStateToMarkdown } from '../src/exportHook';
 
 const MIN = 60 * 1000;
@@ -345,6 +347,85 @@ describe('standard height', () => {
         expect(standardTargetScore(settings)).toBeCloseTo(240);
         settings.scores.q1 = 0;
         expect(standardTargetScore(settings)).toBeCloseTo(240);
+    });
+});
+
+describe('gap scoring and backfill', () => {
+    it('detects unrecorded gaps from local midnight to now, ignoring planned future blocks', () => {
+        const state = createEmptyState(at(9));
+        const task = addPoolBlock(state, { title: 'A', minutes: 10, quadrant: 'q2' });
+        startPoolBlock(state, task.id, at(9));
+        completeCurrent(state, at(9, 10));
+        const future = addPoolBlock(state, { title: 'Future', minutes: 20, quadrant: 'q1' });
+        schedulePoolBlock(state, future.id);
+        const gaps = findTodayGaps(state, at(9, 30));
+        expect(gaps.map((gap) => [formatClock(gap.start), formatClock(gap.end), Math.round(gap.durationSec / 60)])).toEqual([
+            ['00:00', '09:00', 540],
+            ['09:10', '09:30', 20],
+        ]);
+        expect(findTodayGaps(createEmptyState(at(9)), at(0) + 30 * 1000)).toEqual([]);
+        const morning = findTodayGaps(createEmptyState(at(9, 30)), at(9, 30));
+        expect(morning).toHaveLength(1);
+        expect(morning[0].durationSec).toBe(9.5 * 3600);
+    });
+
+    it('fills scored gaps as done blocks, blends their custom scores, and detects later gaps', () => {
+        const settings = createDefaultSettings();
+        const state = createEmptyState(at(9));
+        const task = addPoolBlock(state, { title: 'A', minutes: 10, quadrant: 'q2' });
+        startPoolBlock(state, task.id, at(9));
+        completeCurrent(state, at(9, 10));
+        const gaps = findTodayGaps(state, at(9, 30));
+        expect(gaps).toHaveLength(2);
+        const filled = fillTimeGaps(state, [
+            { start: gaps[0].start, end: gaps[0].end, quadrant: 'q4', score: 0.2 },
+            { start: gaps[1].start, end: gaps[1].end, quadrant: 'q2', score: 0.5 },
+        ], 'Backfilled gap');
+        expect(filled).toHaveLength(2);
+        expect(filled.every((block) => block.status === 'done' && block.isBackfill === true)).toBe(true);
+        expect(state.tower.filter((block) => block.status === 'done')).toHaveLength(3);
+        // Filled exactly up to now: no gaps remain at the same moment.
+        expect(findTodayGaps(state, at(9, 30))).toEqual([]);
+        // Two minutes later a new trailing gap appears for the next press.
+        const laterGaps = findTodayGaps(state, at(9, 32));
+        expect(laterGaps).toHaveLength(1);
+        expect(laterGaps[0].durationSec).toBe(120);
+
+        // Score override weights the blend instead of the default q4/q2 scores.
+        const summary = summarizeDoneBlocks(state.tower, settings);
+        expect(summary.focusSec).toBe(600 + 540 * 60 + 20 * 60);
+        expect(summary.score).toBeCloseTo(10 * 0.9 + 540 * 0.2 + 20 * 0.5);
+        expect(summary.quadrantWeight.q4).toBeCloseTo(540 * 0.2);
+        expect(summary.quadrantWeight.q2).toBeCloseTo(10 * 0.9 + 20 * 0.5);
+        expect(blockScore(filled[0], settings)).toBe(0.2);
+        expect(blockScore(filled[1], settings)).toBe(0.5);
+    });
+
+    it('persists backfill markers and custom scores across normalization', () => {
+        const raw = {
+            state: {
+                dayKey: '2026-12-23',
+                tower: [{
+                    id: 'gap-1',
+                    title: 'Backfilled gap',
+                    kind: 'focus',
+                    quadrant: 'q3',
+                    plannedSec: 600,
+                    actualSec: 600,
+                    status: 'done',
+                    startedAt: at(9),
+                    endedAt: at(9, 10),
+                    isBackfill: true,
+                    scoreOverride: 2.5,
+                }],
+                pool: [],
+                history: [],
+            },
+        };
+        const data = normalizePluginData(raw, at(10));
+        const block = data.state.tower[0];
+        expect(block.isBackfill).toBe(true);
+        expect(block.scoreOverride).toBe(2.5);
     });
 });
 

@@ -10,6 +10,7 @@ import {
     type TowerBlock,
 } from './types';
 import {
+    blockScore,
     computeSchedule,
     contrastTextColor,
     doneShadowRatio,
@@ -34,6 +35,7 @@ const TIMELINE_PAD_TOP = 34;
 const TIMELINE_PAD_BOTTOM = 34;
 /** Hover delay for all tooltips, so they do not pop up constantly. */
 const TOOLTIP_DELAY = 900;
+let treeLineGradientSeq = 0;
 
 interface BlockRefs {
     blockEl: HTMLElement;
@@ -124,6 +126,7 @@ export class FakeTimeView extends ItemView {
     private live: LiveRefs = emptyLive();
     private lineSvg: SVGSVGElement | null = null;
     private lineFrame: number | null = null;
+    private treeLineFrame: number | null = null;
     private timelineTopMs = 0;
     private timelineNowMs = 0;
     private towerEl: HTMLElement | null = null;
@@ -160,6 +163,8 @@ export class FakeTimeView extends ItemView {
         this.tickHandle = null;
         if (this.lineFrame !== null) window.cancelAnimationFrame(this.lineFrame);
         this.lineFrame = null;
+        if (this.treeLineFrame !== null) window.cancelAnimationFrame(this.treeLineFrame);
+        this.treeLineFrame = null;
         this.resizeObserver?.disconnect();
         this.resizeObserver = null;
         this.cancelTip();
@@ -237,6 +242,10 @@ export class FakeTimeView extends ItemView {
             window.cancelAnimationFrame(this.lineFrame);
             this.lineFrame = null;
         }
+        if (this.treeLineFrame !== null) {
+            window.cancelAnimationFrame(this.treeLineFrame);
+            this.treeLineFrame = null;
+        }
 
         contentEl.empty();
         contentEl.addClass('faketime-view');
@@ -297,6 +306,12 @@ export class FakeTimeView extends ItemView {
         });
         const exportButton = actions.createEl('button', { cls: 'ft-btn ft-btn-export', text: tt('Export MD') });
         exportButton.addEventListener('click', () => { void this.exportToday(); });
+        const gapsButton = actions.createEl('button', {
+            cls: 'ft-btn ft-btn-gaps',
+            text: tt('Gap score'),
+            attr: { 'data-tip': tt('Score unrecorded gaps and fill them') },
+        });
+        gapsButton.addEventListener('click', () => { this.plugin.openGapScoreModal(); });
         const statsButton = actions.createEl('button', { cls: 'ft-btn ft-btn-stats', text: tt('Statistics') });
         statsButton.addEventListener('click', () => { void this.plugin.openStats(); });
 
@@ -838,6 +853,7 @@ export class FakeTimeView extends ItemView {
 
         scroll.addEventListener('scroll', () => {
             if (!this.suppressScroll) this.userScrolled = true;
+            this.scheduleTreeLines();
         });
         scroll.addEventListener('wheel', () => { this.userScrolled = true; }, { passive: true });
     }
@@ -946,6 +962,7 @@ export class FakeTimeView extends ItemView {
         el.setAttr('data-kind', block.kind);
         if (!isBreak) el.addClass(`ft-quadrant-q${quadrantOf(block)}`);
         if (isBreak) el.addClass('ft-break');
+        if (block.isBackfill) el.addClass('is-backfill');
         if (this.selectedId === block.id) el.addClass('is-selected');
 
         const minHeight = isBreak ? MIN_BREAK_HEIGHT : MIN_BLOCK_HEIGHT;
@@ -1214,7 +1231,11 @@ export class FakeTimeView extends ItemView {
         }
 
         if (this.live.nowLine) {
-            this.live.nowLine.style.top = `${Math.round(this.timeToY(now))}px`;
+            const topStr = `${Math.round(this.timeToY(now))}px`;
+            if (this.live.nowLine.style.top !== topStr) {
+                this.live.nowLine.style.top = topStr;
+                this.scheduleTreeLines();
+            }
         }
         if (this.live.nowLabel) {
             this.live.nowLabel.setText(ttf('Now {time}', { time: formatClock(now) }));
@@ -1289,7 +1310,7 @@ export class FakeTimeView extends ItemView {
                 end: formatClock(timing.end),
             }));
             if (!isBreak) {
-                const score = ((block.actualSec ?? 0) / 60) * (settings.scores[quadrantOf(block)] ?? 0);
+                const score = ((block.actualSec ?? 0) / 60) * blockScore(block, settings);
                 parts.push(ttf('Score contribution +{score}', { score: score.toFixed(1) }));
             }
         } else if (block.status === 'current' && schedule.current) {
@@ -1305,7 +1326,7 @@ export class FakeTimeView extends ItemView {
                 end: formatClock(timing.end),
             }));
             if (!isBreak) {
-                const score = (block.plannedSec / 60) * (settings.scores[quadrantOf(block)] ?? 0);
+                const score = (block.plannedSec / 60) * blockScore(block, settings);
                 parts.push(ttf('Score contribution +{score}', { score: score.toFixed(1) }));
             }
         }
@@ -1522,7 +1543,7 @@ export class FakeTimeView extends ItemView {
                 }));
             }
             if (!isBreak) {
-                const score = ((block.actualSec ?? 0) / 60) * (settings.scores[quadrantOf(block)] ?? 0);
+                const score = ((block.actualSec ?? 0) / 60) * blockScore(block, settings);
                 lines.push(ttf('Score contribution +{score}', { score: score.toFixed(1) }));
             }
         } else if (block.status === 'current' && schedule.current) {
@@ -1553,7 +1574,7 @@ export class FakeTimeView extends ItemView {
                 }));
             }
             if (!isBreak) {
-                const score = (block.plannedSec / 60) * (settings.scores[quadrantOf(block)] ?? 1);
+                const score = (block.plannedSec / 60) * blockScore(block, settings);
                 lines.push(ttf('Score contribution +{score}', { score: score.toFixed(1) }));
             }
         }
@@ -1578,6 +1599,14 @@ export class FakeTimeView extends ItemView {
         this.resizeObserver = observer;
     }
 
+    private scheduleTreeLines(): void {
+        if (this.treeLineFrame !== null) return;
+        this.treeLineFrame = window.requestAnimationFrame(() => {
+            this.treeLineFrame = null;
+            this.drawTreeLines();
+        });
+    }
+
     private drawTreeLines(): void {
         const svg = this.lineSvg;
         if (!svg || !svg.isConnected) return;
@@ -1585,39 +1614,113 @@ export class FakeTimeView extends ItemView {
         if (!body) return;
         const bodyRect = body.getBoundingClientRect();
         if (bodyRect.width <= 0 || bodyRect.height <= 0) return;
-        svg.setAttribute('width', String(bodyRect.width));
-        svg.setAttribute('height', String(bodyRect.height));
+        svg.setAttribute('width', String(Math.round(bodyRect.width)));
+        svg.setAttribute('height', String(Math.round(bodyRect.height)));
         svg.setAttribute('viewBox', `0 0 ${bodyRect.width} ${bodyRect.height}`);
         svg.empty();
 
         const towerColumn = body.querySelector<HTMLElement>('.ft-tower-column');
         if (!towerColumn) return;
         const towerRect = towerColumn.getBoundingClientRect();
+        if (towerRect.width <= 0 || towerRect.height <= 0) return;
+        const scroll = towerColumn.querySelector<HTMLElement>('.ft-tower-scroll');
+        const nowLine = towerColumn.querySelector<HTMLElement>('.ft-now-line');
+        const scrollRect = scroll?.getBoundingClientRect() ?? towerRect;
+        const nowRect = nowLine?.getBoundingClientRect();
+        const nowBox = nowRect && nowRect.width > 0 ? nowRect : null;
+        const fallbackHubY = towerRect.top + towerRect.height / 2 - bodyRect.top;
+        let hubY = nowBox ? nowBox.top - bodyRect.top : fallbackHubY;
+        const minHubY = scrollRect.top - bodyRect.top + 14;
+        const maxHubY = scrollRect.bottom - bodyRect.top - 14;
+        if (maxHubY > minHubY) hubY = Math.min(maxHubY, Math.max(minHubY, hubY));
+        const leftHubX = nowBox ? nowBox.left - bodyRect.left : towerRect.left - bodyRect.left;
+        const rightHubX = nowBox ? nowBox.right - bodyRect.left : towerRect.right - bodyRect.left;
+
+        const defs = svg.createSvg('defs');
         const settings = this.plugin.settings;
-        const anchors: Record<Quadrant, number> = { q1: 0.3, q3: 0.68, q2: 0.42, q4: 0.8 };
+
+        // Soft halo behind each hub on the now line.
+        for (const hubX of [leftHubX, rightHubX]) {
+            const halo = svg.createSvg('circle');
+            halo.setAttribute('class', 'ft-tree-hub-halo');
+            halo.setAttribute('cx', hubX.toFixed(1));
+            halo.setAttribute('cy', hubY.toFixed(1));
+            halo.setAttribute('r', '11');
+        }
+
         for (const quadrant of QUADRANTS) {
             const panel = body.querySelector<HTMLElement>(`.ft-quadrant[data-quadrant="${quadrant}"]`);
             if (!panel) continue;
             const panelRect = panel.getBoundingClientRect();
             if (panelRect.width <= 0 || panelRect.height <= 0) continue;
             const isLeft = quadrant === 'q1' || quadrant === 'q3';
-            const x1 = (isLeft ? panelRect.right : panelRect.left) - bodyRect.left;
+            const x1 = (isLeft ? panelRect.right + 1 : panelRect.left - 1) - bodyRect.left;
             const y1 = panelRect.top + panelRect.height / 2 - bodyRect.top;
-            // Stop at the tower's border, never inside the blocks.
-            const x2 = (isLeft ? towerRect.left : towerRect.right) - bodyRect.left;
-            const y2 = towerRect.top + towerRect.height * anchors[quadrant] - bodyRect.top;
-            const dx = x2 - x1;
-            const c1x = x1 + dx * 0.5;
-            const c2x = x2 - dx * 0.18;
-            const path = svg.createSvg('path');
-            path.setAttribute('class', `ft-tree-line ft-tree-line-${quadrant}`);
-            path.setAttribute('d', `M ${x1.toFixed(1)} ${y1.toFixed(1)} C ${c1x.toFixed(1)} ${y1.toFixed(1)}, ${c2x.toFixed(1)} ${y2.toFixed(1)}, ${x2.toFixed(1)} ${y2.toFixed(1)}`);
-            path.setAttribute('stroke', quadrantColor(settings, quadrant));
-            path.setAttribute('stroke-dasharray', '5 5');
-            path.setAttribute('stroke-width', '2');
-            path.setAttribute('fill', 'none');
-            path.setAttribute('opacity', '0.55');
-            path.setAttribute('data-quadrant', quadrant);
+            const hubX = isLeft ? leftHubX : rightHubX;
+            const dx = hubX - x1;
+            const c1x = x1 + dx * 0.42;
+            const c2x = x1 + dx * 0.8;
+            const color = quadrantColor(settings, quadrant);
+
+            const gradId = `ft-flow-grad-${++treeLineGradientSeq}`;
+            const grad = defs.createSvg('linearGradient');
+            grad.setAttribute('id', gradId);
+            grad.setAttribute('gradientUnits', 'userSpaceOnUse');
+            grad.setAttribute('x1', x1.toFixed(1));
+            grad.setAttribute('y1', y1.toFixed(1));
+            grad.setAttribute('x2', hubX.toFixed(1));
+            grad.setAttribute('y2', hubY.toFixed(1));
+            for (const [offset, opacity] of [['0%', '0.03'], ['55%', '0.2'], ['100%', '0.72']] as const) {
+                const stop = grad.createSvg('stop');
+                stop.setAttribute('offset', offset);
+                stop.setAttribute('stop-color', color);
+                stop.setAttribute('stop-opacity', opacity);
+            }
+
+            // Tapered ribbon: wide at the quadrant, narrowing to the now hub.
+            const w1 = 9;
+            const w2 = 2;
+            const ribbon = svg.createSvg('path');
+            ribbon.setAttribute('class', `ft-tree-ribbon ft-tree-line ft-tree-line-${quadrant}`);
+            ribbon.setAttribute('d', [
+                `M ${x1.toFixed(1)} ${(y1 - w1).toFixed(1)}`,
+                `C ${c1x.toFixed(1)} ${(y1 - w1).toFixed(1)}, ${c2x.toFixed(1)} ${(hubY - w2).toFixed(1)}, ${hubX.toFixed(1)} ${(hubY - w2).toFixed(1)}`,
+                `L ${hubX.toFixed(1)} ${(hubY + w2).toFixed(1)}`,
+                `C ${c2x.toFixed(1)} ${(hubY + w2).toFixed(1)}, ${c1x.toFixed(1)} ${(y1 + w1).toFixed(1)}, ${x1.toFixed(1)} ${(y1 + w1).toFixed(1)}`,
+                'Z',
+            ].join(' '));
+            ribbon.setAttribute('fill', `url(#${gradId})`);
+
+            const spine = svg.createSvg('path');
+            spine.setAttribute('class', `ft-tree-spine ft-tree-line ft-tree-line-${quadrant}`);
+            spine.setAttribute('d', `M ${x1.toFixed(1)} ${y1.toFixed(1)} C ${c1x.toFixed(1)} ${y1.toFixed(1)}, ${c2x.toFixed(1)} ${hubY.toFixed(1)}, ${hubX.toFixed(1)} ${hubY.toFixed(1)}`);
+            spine.setAttribute('fill', 'none');
+            spine.setAttribute('stroke', color);
+            spine.setAttribute('stroke-width', '1.3');
+            spine.setAttribute('stroke-linecap', 'round');
+            spine.setAttribute('opacity', '0.42');
+
+            const anchor = svg.createSvg('circle');
+            anchor.setAttribute('class', `ft-tree-anchor ft-tree-line-${quadrant}`);
+            anchor.setAttribute('cx', x1.toFixed(1));
+            anchor.setAttribute('cy', y1.toFixed(1));
+            anchor.setAttribute('r', '3');
+            anchor.setAttribute('fill', color);
+            anchor.setAttribute('opacity', '0.85');
+        }
+
+        // Shared hub markers where the ribbons meet the now line.
+        for (const hubX of [leftHubX, rightHubX]) {
+            const ring = svg.createSvg('circle');
+            ring.setAttribute('class', 'ft-tree-hub-ring');
+            ring.setAttribute('cx', hubX.toFixed(1));
+            ring.setAttribute('cy', hubY.toFixed(1));
+            ring.setAttribute('r', '4.6');
+            const core = svg.createSvg('circle');
+            core.setAttribute('class', 'ft-tree-hub-core');
+            core.setAttribute('cx', hubX.toFixed(1));
+            core.setAttribute('cy', hubY.toFixed(1));
+            core.setAttribute('r', '2');
         }
     }
 

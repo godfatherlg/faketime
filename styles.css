@@ -455,6 +455,43 @@
     overflow: visible;
 }
 
+.ft-tree-ribbon,
+.ft-tree-spine,
+.ft-tree-anchor,
+.ft-tree-hub-halo,
+.ft-tree-hub-ring,
+.ft-tree-hub-core {
+    pointer-events: none;
+}
+
+.ft-tree-hub-halo {
+    fill: var(--interactive-accent);
+    opacity: 0.14;
+    animation: ft-hub-breathe 3.6s ease-in-out infinite;
+}
+
+.ft-tree-hub-ring {
+    fill: var(--background-primary);
+    stroke: var(--interactive-accent);
+    stroke-width: 1.5;
+    opacity: 0.9;
+}
+
+.ft-tree-hub-core {
+    fill: var(--interactive-accent);
+}
+
+@keyframes ft-hub-breathe {
+    0%, 100% { opacity: 0.08; }
+    50% { opacity: 0.22; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .ft-tree-hub-halo {
+        animation: none;
+    }
+}
+
 .ft-side {
     display: flex;
     flex-direction: column;
@@ -849,9 +886,23 @@
     z-index: 2;
 }
 
-.ft-block.is-selected {
-    box-shadow: 0 0 0 2px var(--interactive-accent) !important;
+.ft-block.is-selected:not(.is-dragging) {
+    box-shadow: 0 0 0 2px var(--interactive-accent);
     z-index: 2;
+}
+
+.ft-block.ft-done.is-selected:hover {
+    box-shadow: inset 0 0 0 2px var(--interactive-accent), 0 0 0 2px var(--background-primary);
+}
+
+.ft-block.ft-planned.is-selected:hover,
+.ft-block.ft-current.is-selected:hover {
+    box-shadow: 0 0 0 2px var(--interactive-accent);
+}
+
+.ft-block.is-backfill {
+    border-style: dashed;
+    border-color: rgba(255, 255, 255, 0.45);
 }
 
 .ft-block.is-dragging {
@@ -859,7 +910,7 @@
 }
 
 .ft-block.ft-current.is-overtime {
-    border-color: var(--text-error) !important;
+    border-color: var(--text-error);
     animation: ft-overtime-pulse 2.2s ease-in-out infinite;
 }
 
@@ -1521,6 +1572,69 @@
     font-size: 0.82em;
 }
 
+.faketime-gap-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    max-height: 50vh;
+    margin: 8px 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+}
+
+.faketime-gap-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    padding: 8px;
+    border: 1px solid var(--background-modifier-border);
+    border-radius: 8px;
+    background: var(--background-secondary);
+}
+
+.faketime-gap-info {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 110px;
+}
+
+.faketime-gap-range {
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+}
+
+.faketime-gap-duration {
+    color: var(--text-muted);
+    font-size: 0.85em;
+}
+
+.faketime-gap-controls {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    gap: 8px;
+    margin-left: auto;
+}
+
+.faketime-gap-field {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    color: var(--text-muted);
+    font-size: 0.82em;
+}
+
+.faketime-gap-field select,
+.faketime-gap-field input {
+    margin: 0;
+}
+
+.faketime-gap-score {
+    width: 72px;
+}
+
 .ft-chart-labels {
     display: flex;
     gap: clamp(4px, 2vw, 18px);
@@ -1688,13 +1802,23 @@
         grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
         grid-template-areas:
             "tower tower"
-            "q1 q2"
-            "q3 q4";
+            "left right";
         gap: 8px;
     }
 
     .ft-side {
-        display: contents;
+        min-height: 0;
+        padding: 0;
+        overflow-y: visible;
+        gap: 8px;
+    }
+
+    .ft-side-left {
+        grid-area: left;
+    }
+
+    .ft-side-right {
+        grid-area: right;
     }
 
     .ft-tower-column {
@@ -1716,11 +1840,6 @@
         min-height: 110px;
         max-height: 230px;
     }
-
-    .ft-quadrant[data-quadrant="q1"] { grid-area: q1; }
-    .ft-quadrant[data-quadrant="q2"] { grid-area: q2; }
-    .ft-quadrant[data-quadrant="q3"] { grid-area: q3; }
-    .ft-quadrant[data-quadrant="q4"] { grid-area: q4; }
 
     .ft-drop-planned {
         margin-top: 4px;
@@ -1778,10 +1897,8 @@
         grid-template-columns: minmax(0, 1fr);
         grid-template-areas:
             "tower"
-            "q1"
-            "q2"
-            "q3"
-            "q4";
+            "left"
+            "right";
     }
 
     .ft-tower-column {

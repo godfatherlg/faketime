@@ -145,6 +145,12 @@ function normalizeTowerBlock(raw: unknown): TowerBlock | null {
         block.actualSec = Math.max(0, clampNumber(raw.actualSec, 0, 0, 48 * 3600));
         block.startedAt = typeof raw.startedAt === 'number' && Number.isFinite(raw.startedAt) ? raw.startedAt : undefined;
         block.endedAt = typeof raw.endedAt === 'number' && Number.isFinite(raw.endedAt) ? raw.endedAt : undefined;
+        if (raw.isBackfill === true) {
+            block.isBackfill = true;
+            if (typeof raw.scoreOverride === 'number' && Number.isFinite(raw.scoreOverride)) {
+                block.scoreOverride = Math.round(clampNumber(raw.scoreOverride, 0, 0, 5) * 100) / 100;
+            }
+        }
     } else if (status === 'current') {
         block.elapsedSec = Math.max(0, clampNumber(raw.elapsedSec, 0, 0, 48 * 3600));
     }

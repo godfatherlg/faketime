@@ -43,10 +43,15 @@ $next = "$major.$minor.$patch"
 Write-Host "version: $current -> $next ($Bump)"
 
 Step 'Checking RELEASE_NOTES.md'
-if (-not (Test-Path -LiteralPath 'RELEASE_NOTES.md')) { Fail 'RELEASE_NOTES.md is missing - the release body comes from it' }
-$firstLine = (Get-Content RELEASE_NOTES.md -TotalCount 1 -Encoding UTF8).Trim()
-if ($firstLine -ne "# $next") {
-    Fail "RELEASE_NOTES.md starts with '$firstLine' but the next version is $next - update it first (first line must be '# $next')."
+foreach ($notesFile in @('RELEASE_NOTES.md', 'RELEASE_NOTES.zh-CN.md')) {
+    if (-not (Test-Path -LiteralPath $notesFile)) {
+        if ($notesFile -eq 'RELEASE_NOTES.md') { Fail 'RELEASE_NOTES.md is missing - the release body comes from it' }
+        continue
+    }
+    $firstLine = (Get-Content $notesFile -TotalCount 1 -Encoding UTF8).Trim()
+    if ($firstLine -ne "# $next") {
+        Fail "$notesFile starts with '$firstLine' but the next version is $next - update it first (first line must be '# $next')."
+    }
 }
 if (git tag -l $next) { Fail "tag $next already exists" }
 

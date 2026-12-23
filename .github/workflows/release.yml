@@ -36,7 +36,10 @@ jobs:
       - name: Find release notes
         id: notes
         run: |
-          if [ -f RELEASE_NOTES.md ]; then
+          if [ -f RELEASE_NOTES.md ] && [ -f RELEASE_NOTES.zh-CN.md ]; then
+            { cat RELEASE_NOTES.md; printf '\n\n---\n\n'; cat RELEASE_NOTES.zh-CN.md; } > release-body.md
+            echo "file=release-body.md" >> "$GITHUB_OUTPUT"
+          elif [ -f RELEASE_NOTES.md ]; then
             echo "file=RELEASE_NOTES.md" >> "$GITHUB_OUTPUT"
           fi
 

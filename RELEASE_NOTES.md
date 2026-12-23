@@ -1,5 +1,6 @@
-# 0.1.1
+# 0.2.0
 
-Metadata update for the community directory: removed the redundant product name from the plugin description string. No feature or behavior changes.
-
-中文：社区目录审核修正——从插件描述中移除了多余的产品名称，功能与行为无变化。
+- Gap scoring & backfill: the new "Gap score" header button (and command) detects unrecorded periods in today's elapsed timeline (local midnight → now, gaps ≥ 1 minute). Rate each gap with a quadrant (colour) and a 0–5 score per minute (weight), then fill it as a completed dashed-border backfill block that blends into today's colour and score. Pressing the button again later detects any new gaps and fills them; if none exist it says there are no unrecorded gaps today.
+- Documentation and metadata are maintained in English and Chinese: `README.md` is now English with `README.zh-CN.md` for Chinese; `RELEASE_NOTES.md` / `RELEASE_NOTES.zh-CN.md` are per-language release notes; in-app What's New is split into `src/whatsNew.en.ts` and `src/whatsNew.zh-CN.ts`; all setting labels remain translated in both languages.
+- Community review fixes: English README for the plugin directory, no static style assignments in `main.ts`, no unsupported `display: contents`, no `!important` CSS, and a reworked narrow sidebar layout that keeps the tower and all quadrants visible without overlap.
+- Visual update: the four quadrant connectors are no longer fixed dashed lines. Each quadrant now sends a tapered gradient ribbon toward the now line on the tower, converging at softly breathing hub markers at both ends of the now line; the ribbons follow the now line when it moves or the tower scrolls.

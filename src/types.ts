@@ -47,6 +47,10 @@ export interface TowerBlock {
     elapsedSec?: number;
     /** Current block: epoch ms when the running clock last started. */
     runningSince?: number;
+    /** Done block created by scoring an unrecorded gap in today's timeline. */
+    isBackfill?: boolean;
+    /** Optional per-block score override (0–5) for backfilled gap ratings. */
+    scoreOverride?: number;
 }
 
 export interface DayRecord {
