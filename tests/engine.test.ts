@@ -37,7 +37,7 @@ import {
     updatePlannedBlock,
     updatePreset,
 } from '../src/engine';
-import { createDefaultSettings, isBackupData, normalizePluginData } from '../src/storage';
+import { createDefaultSettings, isBackupData, normalizePluginData, normalizeSettings } from '../src/storage';
 import type { DayBar } from '../src/engine';
 import { computeSchedule, contrastTextColor, doneShadowRatio, formatDayLabel, formatShortDuration, formatClock, percentageBreakdown, standardTargetScore, summarizeDoneBlocks } from '../src/timing';
 import { exportStateToMarkdown } from '../src/exportHook';
@@ -623,6 +623,10 @@ describe('persistence safety and normalization', () => {
         expect(data.settings.standardHours).toBe(normalizePluginData({ settings: data.settings }, at(9)).settings.standardHours);
         expect(data.settings.doneColorMode).toBe('blend');
         expect(data.settings.timelineWindow).toBe('active');
+        expect(data.settings.showPlannedTimes).toBe(false);
+        expect(normalizeSettings({ showPlannedTimes: true }).showPlannedTimes).toBe(true);
+        expect(normalizeSettings({ showPlannedTimes: 'true' }).showPlannedTimes).toBe(false);
+        expect(normalizeSettings({ showPlannedTimes: 1 }).showPlannedTimes).toBe(false);
         expect(data.settings.journalFolder).toBe('faketime');
     });
 

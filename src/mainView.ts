@@ -26,6 +26,7 @@ import {
 import { isChinese, quadrantLabel, tt, ttf } from './i18n';
 import { AddBlockModal, EditBreakModal, PresetModal } from './modals';
 import { exportStateToMarkdown } from './exportHook';
+import { setAccessibleName } from './a11y';
 
 export const MAIN_VIEW_TYPE = 'faketime-view';
 
@@ -335,12 +336,6 @@ export class FakeTimeView extends ItemView {
                 this.scrollEl.scrollTop = prevScrollTop;
                 this.win().requestAnimationFrame(() => { this.suppressScroll = false; });
             }
-            for (const el of Array.from(contentEl.querySelectorAll<HTMLElement>('[data-tip]'))) {
-                if (!el.getAttribute('aria-label')) {
-                    const tip = el.getAttribute('data-tip') ?? '';
-                    if (tip) el.setAttribute('aria-label', tip.split('\n')[0]);
-                }
-            }
         });
     }
 
@@ -469,8 +464,10 @@ export class FakeTimeView extends ItemView {
             extendBtn.addEventListener('click', () => { void this.plugin.extendCurrent(5 * 60); });
             const laterBtn = overtime.createEl('button', {
                 cls: 'ft-mini-btn ft-overtime-later',
-                text: tt('Move to later'),
-                attr: { 'data-tip': tt('Lock elapsed time and queue a continuation at the end') },
+                text: tt('Pause, do later'),
+                attr: {
+                    'data-tip': tt('Pause now: bank elapsed time and put the unfinished part at the end of the reserved queue (overtime estimates with the default new-block minutes)'),
+                },
             });
             laterBtn.addEventListener('click', () => { void this.plugin.moveCurrentToEnd(); });
             this.live.overtimeActions = overtime;
@@ -505,9 +502,10 @@ export class FakeTimeView extends ItemView {
     ): HTMLButtonElement {
         const button = parent.createEl('button', {
             cls: `ft-icon-btn ${cls}`,
-            attr: { type: 'button', 'data-tip': tip, 'aria-label': tip },
+            attr: { type: 'button', 'data-tip': tip },
         });
         setIcon(button, icon);
+        setAccessibleName(button, tip);
         button.addEventListener('click', (event) => {
             event.stopPropagation();
             onClick(event);
@@ -544,7 +542,6 @@ export class FakeTimeView extends ItemView {
         btn.toggleClass('is-disabled', !eligibility.allowed);
         btn.setAttr('aria-disabled', String(!eligibility.allowed));
         btn.setAttr('data-tip', tip);
-        btn.setAttr('aria-label', tip.split('\n')[0]);
     }
 
     private refreshBreakButtons(): void {
@@ -659,6 +656,7 @@ export class FakeTimeView extends ItemView {
             text: '+',
             attr: { 'data-tip': tt('New event') },
         });
+        setAccessibleName(addBtn, tt('New event'));
         addBtn.addEventListener('click', () => {
             new AddBlockModal(this.app, this.plugin, { mode: 'add', quadrant }).open();
         });
@@ -746,7 +744,6 @@ export class FakeTimeView extends ItemView {
             quadrant: quadrantLabel(quadrant),
         });
         mini.setAttr('data-tip', presetTip);
-        mini.setAttr('aria-label', presetTip);
         mini.createSpan({ cls: 'ft-shelf-title', text: preset.title });
         mini.createSpan({ cls: 'ft-shelf-mins', text: `${preset.minutes}m` });
         mini.addEventListener('click', () => {
@@ -814,7 +811,7 @@ export class FakeTimeView extends ItemView {
         const scheduleBtn = actions.createEl('button', {
             cls: 'ft-mini-btn ft-pool-schedule',
             text: tt('Schedule'),
-            attr: { 'data-tip': scheduleTip, 'aria-label': `${tt('Schedule')}: ${scheduleTip}` },
+            attr: { 'data-tip': scheduleTip },
         });
         scheduleBtn.addEventListener('click', (event) => {
             event.stopPropagation();
@@ -880,23 +877,26 @@ export class FakeTimeView extends ItemView {
         const nav = head.createDiv({ cls: 'ft-tower-nav' });
         const prevBtn = nav.createEl('button', {
             cls: 'ft-icon-btn ft-btn-prev-planned',
-            attr: { 'data-tip': tt('Previous reserved block'), 'aria-label': tt('Previous reserved block') },
+            attr: { 'data-tip': tt('Previous reserved block') },
         });
         setIcon(prevBtn, 'chevron-down');
+        setAccessibleName(prevBtn, tt('Previous reserved block'));
         prevBtn.addEventListener('click', () => this.jumpPlanned('prev'));
         const nextBtn = nav.createEl('button', {
             cls: 'ft-icon-btn ft-btn-next-planned',
-            attr: { 'data-tip': tt('Next reserved block'), 'aria-label': tt('Next reserved block') },
+            attr: { 'data-tip': tt('Next reserved block') },
         });
         setIcon(nextBtn, 'chevron-up');
+        setAccessibleName(nextBtn, tt('Next reserved block'));
         this.live.prevNav = prevBtn;
         this.live.nextNav = nextBtn;
         nextBtn.addEventListener('click', () => this.jumpPlanned('next'));
         const nowBtn = nav.createEl('button', {
             cls: 'ft-icon-btn ft-btn-now',
-            attr: { 'data-tip': tt('Center on now'), 'aria-label': tt('Center on now') },
+            attr: { 'data-tip': tt('Center on now') },
         });
         setIcon(nowBtn, 'crosshair');
+        setAccessibleName(nowBtn, tt('Center on now'));
         nowBtn.addEventListener('click', () => {
             this.userScrolled = false;
             this.scrollToNow(true);
@@ -1170,10 +1170,10 @@ export class FakeTimeView extends ItemView {
         void this.plugin.setPlannedOrder(ids);
     }
 
-    private applyBlockSize(el: HTMLElement, contentHeight: number, isBreak: boolean): void {
+    private applyBlockSize(el: HTMLElement, contentHeight: number, isBreak: boolean, keepReadable = false): void {
         const minHeight = isBreak ? MIN_BREAK_HEIGHT : MIN_BLOCK_HEIGHT;
         let height = Math.max(minHeight, Math.round(contentHeight));
-        const isSlab = contentHeight < 14;
+        const isSlab = contentHeight < 14 && !keepReadable;
         if (isSlab) height = Math.max(10, Math.round(contentHeight));
         el.toggleClass('is-slab', isSlab);
         el.toggleClass('is-tiny', !isSlab && height < 24);
@@ -1205,12 +1205,19 @@ export class FakeTimeView extends ItemView {
         el.setAttr('data-kind', block.kind);
         el.setAttr('tabindex', '0');
         el.setAttr('role', 'button');
-        el.setAttr('aria-label', blockLabel(block));
         el.setAttr('aria-pressed', String(this.selectedId === block.id));
+        const showPlannedTime = status === 'planned' && settings.showPlannedTimes && !!timing;
+        if (showPlannedTime) el.addClass('has-planned-time');
+        setAccessibleName(
+            el,
+            showPlannedTime && timing
+                ? `${blockLabel(block)} ${clockRangeText(timing.start, timing.end)}`
+                : blockLabel(block),
+        );
         if (!isBreak) el.addClass(`ft-quadrant-${quadrantOf(block)}`);
         if (isBreak) el.addClass('ft-break');
         if (this.selectedId === block.id) el.addClass('is-selected');
-        this.applyBlockSize(el, contentHeight, isBreak);
+        this.applyBlockSize(el, contentHeight, isBreak, showPlannedTime);
         el.setCssStyles({ top: `${Math.round(top)}px` });
         el.setCssProps({ '--ft-block-color': color });
 
@@ -1266,7 +1273,12 @@ export class FakeTimeView extends ItemView {
             this.live.currentBlockTimer = timerEl;
         } else if (status === 'planned') {
             timerEl = badge.createSpan({ cls: 'ft-block-duration', text: ttf('Planned {duration}', { duration: formatShortDuration(block.plannedSec) }) });
-            timeEl = badge.createSpan({ cls: 'ft-block-time' });
+            if (settings.showPlannedTimes) {
+                timeEl = badge.createSpan({
+                    cls: 'ft-block-time',
+                    text: timing ? clockRangeText(timing.start, timing.end) : '',
+                });
+            }
         } else if (status === 'done') {
             badge.createSpan({
                 cls: 'ft-block-badge-text',
@@ -1647,7 +1659,13 @@ export class FakeTimeView extends ItemView {
     }
 
     private attachTooltip(el: HTMLElement, build: () => string[]): void {
-        el.addEventListener('mouseenter', (event) => {
+        el.addEventListener('mouseover', (event) => {
+            const target = event.target as HTMLElement | null;
+            const innerTip = target?.closest?.('[data-tip]') as HTMLElement | null;
+            if (innerTip && innerTip !== el) return;
+            const related = event.relatedTarget as HTMLElement | null;
+            const fromInnerTip = related?.closest?.('[data-tip]') as HTMLElement | null;
+            if (related && el.contains(related) && !(fromInnerTip && fromInnerTip !== el)) return;
             this.pointer = { x: event.clientX, y: event.clientY };
             this.scheduleTip(build);
         });
@@ -1656,12 +1674,17 @@ export class FakeTimeView extends ItemView {
             if (this.tooltipEl) this.positionTooltip();
         });
         el.addEventListener('mouseleave', () => this.cancelTip());
-        el.addEventListener('focusin', () => {
+        el.addEventListener('focusin', (event) => {
+            if (event.target !== el) return;
             const rect = el.getBoundingClientRect();
             this.pointer = { x: rect.left + Math.min(rect.width, 160) / 2, y: rect.bottom };
             this.scheduleTip(build);
         });
-        el.addEventListener('focusout', () => this.cancelTip());
+        el.addEventListener('focusout', (event) => {
+            const related = event.relatedTarget as Node | null;
+            if (related && el.contains(related)) return;
+            this.cancelTip();
+        });
         el.addEventListener('dblclick', () => this.cancelTip());
         el.addEventListener('click', () => this.cancelTip());
     }

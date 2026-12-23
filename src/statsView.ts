@@ -14,6 +14,7 @@ import {
 } from './timing';
 import { QUADRANTS, type Quadrant, type TowerBlock } from './types';
 import { isChinese, quadrantLabel, tt, ttf } from './i18n';
+import { setAccessibleName } from './a11y';
 
 export const STATS_VIEW_TYPE = 'faketime-stats';
 
@@ -191,6 +192,7 @@ export class StatsView extends ItemView {
             col.setAttr('tabindex', '0');
             col.setAttr('role', 'button');
             col.setAttr('aria-pressed', String(selected));
+            setAccessibleName(col, dateLabel(bar.date, bar.isToday));
             const fill = col.createDiv({ cls: 'ft-bar-fill' });
             const pct = bar.score > 0 ? Math.max(2, (bar.score / maxScore) * 100) : 0;
             fill.setCssStyles({
@@ -198,7 +200,7 @@ export class StatsView extends ItemView {
                 backgroundColor: bar.mixedColor ?? 'var(--background-modifier-border)',
             });
             if (bar.score <= 0) fill.addClass('is-empty');
-            col.setAttr('title', barTooltip(bar, settings));
+            setTooltip(col, barTooltip(bar, settings).split('\n').join(' · '), { delay: 300 });
             col.addEventListener('click', () => selectBar(bar.date));
             col.addEventListener('keydown', (event) => {
                 if (event.key === 'Enter' || event.key === ' ') {
@@ -291,8 +293,8 @@ export class StatsView extends ItemView {
         const closeBtn = head.createEl('button', {
             cls: 'ft-icon-btn ft-day-detail-close',
             text: '✕',
-            attr: { 'aria-label': tt('Close'), 'title': tt('Close') },
         });
+        setAccessibleName(closeBtn, tt('Close'));
         setTooltip(closeBtn, tt('Close'), { delay: 300 });
         closeBtn.addEventListener('click', () => {
             this.selectedDate = null;

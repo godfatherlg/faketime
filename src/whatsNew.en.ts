@@ -1,7 +1,7 @@
 /** English What's New entries for the current release. */
 export const WHATS_NEW_EN: string[] = [
-    'One-click breaks: clicking Short break or Long break (or running the break command) now starts the break immediately and pauses whatever is running. A paused focus task\'s remainder stays first on the tower in its own colour, ready to resume right after the break.',
-    'Daily preset numbering: each preset added today is numbered in its own series with Chinese numerals — e.g. "工作一", "工作二", "工作三" — and the count starts fresh each day. Click, drag into a quadrant, or drag onto the tower all get numbered.',
-    'No gaps after deleting: deleting a numbered block (from the quadrant or the reserved tower) or renaming it manually renumbers the remaining blocks so numbers stay continuous with no gaps. Deletion Undo restores the original positions and numbers.',
-    'Marketplace review fix: removed moment usage from the stats view and language helper in favour of a pure typed date formatter, and enabled strict unsafe-any lint rules across the plugin (0 violations). Plugin id and name remain "faketime".',
+    'Fixed duplicate hover tooltips (one dark native tooltip + one white custom tooltip): controls with custom hints no longer carry aria-label (screen-reader names use hidden aria-labelledby spans), the automatic aria-label fill was removed, and child buttons inside blocks/pool cards no longer trigger the parent card tooltip. The Statistics view also uses a single native tooltip for bars and the close button.',
+    'Added a Settings toggle "Show estimated times on reserved blocks", off by default: when enabled, every not-yet-done reserved block on the tower shows its estimated start–end clock times beside its title (e.g. 14:00–14:25), updating live while the current block runs and staying readable on short compact blocks.',
+    'Clarified the overtime option previously called "Move to later": it is now "Pause, do later" with a tooltip explaining that elapsed time is banked as a done segment and the unfinished continuation is placed at the end of the reserved queue (overtime estimates using the default new-block minutes). Its toast message was updated to match.',
+    'Plugin id and name remain "faketime".',
 ];

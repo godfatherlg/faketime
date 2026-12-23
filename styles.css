@@ -1054,6 +1054,24 @@
     font-size: 0.62em;
 }
 
+/* Optional setting: keep estimated start–end times readable even on compact planned blocks. */
+.ft-block.has-planned-time.is-compact .ft-block-badge,
+.ft-block.has-planned-time.is-tiny .ft-block-badge {
+    display: flex;
+    gap: 4px;
+    font-size: 0.62em;
+}
+
+.ft-block.has-planned-time.is-compact .ft-block-time,
+.ft-block.has-planned-time.is-tiny .ft-block-time {
+    display: inline;
+}
+
+.ft-block.has-planned-time.is-compact .ft-block-duration,
+.ft-block.has-planned-time.is-tiny .ft-block-duration {
+    display: none;
+}
+
 
 
 .ft-block.is-slab {
@@ -1989,6 +2007,20 @@
 
 .faketime-file-input {
     display: none;
+}
+
+/* Visually hidden screen-reader labels (avoid aria-label so Obsidian's native dark tooltip stays silent). */
+.faketime-sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
+    pointer-events: none;
 }
 
 .faketime-view button:focus-visible,

@@ -836,7 +836,7 @@ export default class FakeTimePlugin extends Plugin {
         await this.commit();
     }
 
-    /** Overtime "Move to later": lock elapsed time and queue a continuation at the end. */
+    /** Pause the current block and put its unfinished continuation at the end of the reserved queue. */
     async moveCurrentToEnd(): Promise<void> {
         const settled = await this.settleInactiveBeforeAction(Date.now());
         const current = this.state.tower.find((block) => block.status === 'current');
@@ -848,7 +848,7 @@ export default class FakeTimePlugin extends Plugin {
         const fallback = Math.max(60, Math.min(1440, Math.max(1, this.settings.defaultFocusMin)) * 60);
         const result = engineDeferCurrent(this.state, Date.now(), fallback);
         await this.commit();
-        if (result.deferred) new Notice(ttf('Moved "{title}" to the end of the queue', { title: current.title }));
+        if (result.deferred) new Notice(ttf('Paused "{title}"; its continuation is at the end of the reserved queue', { title: current.title }));
     }
 
     async acceptCarryOver(): Promise<void> {

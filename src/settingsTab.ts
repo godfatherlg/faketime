@@ -29,6 +29,7 @@ const BOOLEAN_KEYS = new Set([
     'autoBreakAfterComplete',
     'sidebarView',
     'journalAutoSave',
+    'showPlannedTimes',
 ]);
 
 export class FakeTimeSettingTab extends PluginSettingTab {
@@ -247,6 +248,11 @@ export class FakeTimeSettingTab extends PluginSettingTab {
                                 full: tt('Full 24 hours'),
                             },
                         },
+                    },
+                    {
+                        name: tt('Show estimated times on reserved blocks'),
+                        desc: tt('When enabled, every not-yet-done reserved block on the tower shows its estimated start–end clock times next to its title (with live updates while the clock runs). Off by default.'),
+                        control: { type: 'toggle', key: 'showPlannedTimes' },
                     },
                     {
                         name: tt('Color of finished blocks'),

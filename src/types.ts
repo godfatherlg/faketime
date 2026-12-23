@@ -132,6 +132,8 @@ export interface Settings {
     doneColorMode: 'blend' | 'quadrant';
     /** Timeline window: around today's activity or full 24 hours. */
     timelineWindow: 'active' | 'full';
+    /** Show estimated start–end clock times on not-yet-done reserved tower blocks (off by default). */
+    showPlannedTimes: boolean;
     /** Folder for exported tower Markdown notes (empty = vault root). */
     journalFolder: string;
     /** Write the day's tower note automatically before midnight rollover. */
