@@ -9,7 +9,7 @@ import { isChinese, tt, ttf } from './i18n';
  * shows once after an update. Keep WHATS_NEW_VERSION and WHATS_NEW in sync
  * with manifest.json and RELEASE_NOTES.md whenever a release is cut.
  */
-export const WHATS_NEW_VERSION = '0.1.0';
+export const WHATS_NEW_VERSION = '0.1.1';
 
 interface WhatsNewEntry {
     en: string;
@@ -17,6 +17,10 @@ interface WhatsNewEntry {
 }
 
 const WHATS_NEW: WhatsNewEntry[] = [
+    {
+        en: 'Plugin description updated for the community directory (removed the redundant product name). No feature changes.',
+        zh: '为社区目录审核更新了插件描述（移除多余的产品名称），功能无变化。',
+    },
     {
         en: 'The main view shows today as a building-block tower: completed blocks stack from the bottom, the running block grows above them, and reserved future blocks float on top with a finish flag that updates live.',
         zh: '主界面把今天画成一座积木塔：已完成块从下往上摞，当前块在其上生长，预留的未来块浮在上方，顶部小旗实时显示预计全部做完的时间。',

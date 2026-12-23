@@ -1,9 +1,9 @@
 {
 	"id": "faketime",
 	"name": "faketime",
-	"version": "0.1.0",
+	"version": "0.1.1",
 	"minAppVersion": "1.13.0",
-	"description": "A building-block time planner for Obsidian: stack what you actually did, line up what is next in four priority quadrants, and see when today will be done.",
+	"description": "A building-block time planner: stack what you actually did, line up what is next in four priority quadrants, and see when today will be done.",
 	"author": "godfatherlg",
 	"authorUrl": "https://github.com/godfatherlg",
 	"isDesktopOnly": false
