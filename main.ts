@@ -5,8 +5,6 @@ import {
     addPreset as engineAddPreset,
     completeCurrent as engineCompleteCurrent,
     extendCurrent as engineExtendCurrent,
-    fillTimeGaps as engineFillTimeGaps,
-    findTodayGaps as engineFindTodayGaps,
     insertBreak as engineInsertBreak,
     movePlanned as engineMovePlanned,
     pauseCurrent as enginePauseCurrent,
@@ -22,7 +20,6 @@ import {
     updatePoolBlock as engineUpdatePoolBlock,
     updatePlannedBlock as engineUpdatePlannedBlock,
     updatePreset as engineUpdatePreset,
-    type GapRating,
 } from './src/engine';
 import { normalizePluginData } from './src/storage';
 import { contrastTextColor, currentElapsedSec, summarizeDoneBlocks } from './src/timing';
@@ -31,7 +28,7 @@ import { tt, ttf } from './src/i18n';
 import { FakeTimeView, MAIN_VIEW_TYPE } from './src/mainView';
 import { STATS_VIEW_TYPE, StatsView } from './src/statsView';
 import { FakeTimeSettingTab } from './src/settingsTab';
-import { AddBlockModal, GapScoreModal, PresetModal } from './src/modals';
+import { AddBlockModal, PresetModal } from './src/modals';
 import { WHATS_NEW_VERSION, WhatsNewModal } from './src/whatsNew';
 
 export default class FakeTimePlugin extends Plugin {
@@ -118,11 +115,6 @@ export default class FakeTimePlugin extends Plugin {
             id: 'complete-current',
             name: tt('Complete current block'),
             callback: () => { void this.completeCurrent(); },
-        });
-        this.addCommand({
-            id: 'score-gaps',
-            name: tt('Score unrecorded gaps'),
-            callback: () => { this.openGapScoreModal(); },
         });
         this.addCommand({
             id: 'manage-presets',
@@ -435,29 +427,6 @@ export default class FakeTimePlugin extends Plugin {
                 new Notice(ttf('Paused "{title}"; its remainder is first on the tower', { title: running.title }));
             }
         }
-    }
-
-    /** Detect unrecorded gaps today and let the user score and fill them. */
-    openGapScoreModal(): void {
-        const now = Date.now();
-        if (archiveIfNeeded(this.state, this.settings, now)) {
-            void this.commit();
-        }
-        const gaps = engineFindTodayGaps(this.state, now);
-        if (gaps.length === 0) {
-            new Notice(tt('No unrecorded gaps today'));
-            return;
-        }
-        new GapScoreModal(this.app, this, gaps).open();
-    }
-
-    /** Fill scored gaps as completed blocks and return how many were added. */
-    async fillTimeGaps(ratings: GapRating[]): Promise<number> {
-        const added = engineFillTimeGaps(this.state, ratings, tt('Backfilled gap'));
-        if (added.length === 0) return 0;
-        await this.commit();
-        new Notice(ttf('Filled {count} gap(s)', { count: added.length }));
-        return added.length;
     }
 
     async pauseCurrent(): Promise<void> {

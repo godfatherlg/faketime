@@ -16,7 +16,7 @@ A building-block time planner for Obsidian: stack what you actually did from bot
 - **Presets & breaks**: presets belong to a quadrant and appear as a small block shelf on the right side of that quadrant: click one to add it to that quadrant, or drag it onto the tower to reserve it. Short and long breaks live in the header palette; clicking inserts after the selected block or at the end. Presets can be added, edited, retimed, re-quadranted and deleted in the manager.
 - **Break cooldown**: optionally set "Minimum work between breaks" in settings (off by default). When enabled and the interval has not been met, the Short break / Long break buttons grey out and refuse insertion; hover or click explains how many work minutes are still required.
 - **Reminders & overtime**: optional flash notice and sound when a block reaches its planned time; sound supports volume, tone (bright / soft) and a "Test reminder sound" action. An optional setting inserts a short break automatically after completing a focus block. Overtime blocks turn red, pulse, and expose quick actions: Complete current, Give 5 more min, or Move to later.
-- **Gap scoring & backfill**: a header button (and command "Score unrecorded gaps") detects periods of today's elapsed timeline that no block covers. Rate each gap with a quadrant (colour) and a score from 0–5 points per minute (weight), then press Fill. Each rated gap is filled as a completed, dashed-border backfill block and blends into today's colour and score. Pressing the button later detects any new unfilled gap since the last fill (gaps shorter than 1 minute are ignored); if none exist it says there are no unrecorded gaps today.
+- **Unrecorded time stays unrecorded**: sleep, rest and unscheduled gaps on the timeline are intentionally left blank; there is no gap scoring or auto-fill.
 - **Undo**: after deleting a pending block or preset, the notice includes an Undo button (valid for the current day).
 - **Touch support**: selecting a reserved block pins its action buttons (start, edit, move up/down, return/delete) in the detail row below the title, so no hover is required.
 - **Colour blend & score**: each quadrant has a colour and score (default 1.0 / 0.9 / 0.4 / 0.1). Finished blocks blend by "actual minutes × score" into one daily colour; the header score pill and bottom-right status tag use that colour. The unified white tooltip appears after about 0.9 s of hover.
@@ -35,8 +35,7 @@ A building-block time planner for Obsidian: stack what you actually did from bot
 2. Press "New event" or `+` in any quadrant to add a pending block. "Add & start now" in the dialog creates and starts it immediately, auto-pausing the current block and putting its remainder first on the tower. You can also save it as a preset in the selected quadrant.
 3. Drag a block to the tower, press "Schedule", or press "Start now" to begin immediately.
 4. Use the header Short break / Long break buttons to insert breaks; open Statistics from the header or the `Open statistics view` command.
-5. Press "Gap score" whenever you notice time on today's timeline has no record, rate each gap, and fill it.
-6. Adjust break lengths, default focus minutes, break cooldown, quadrant colours/scores, stats days, standard hours, reminders (volume/tone/preview), auto-follow now and interval, auto short break, timeline density, sidebar visibility and data backup in plugin settings.
+5. Adjust break lengths, default focus minutes, break cooldown, quadrant colours/scores, stats days, standard hours, reminders (volume/tone/preview), auto-follow now and interval, auto short break, timeline density, sidebar visibility and data backup in plugin settings.
 
 ## Layout
 

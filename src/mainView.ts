@@ -10,7 +10,6 @@ import {
     type TowerBlock,
 } from './types';
 import {
-    blockScore,
     computeSchedule,
     contrastTextColor,
     doneShadowRatio,
@@ -306,12 +305,6 @@ export class FakeTimeView extends ItemView {
         });
         const exportButton = actions.createEl('button', { cls: 'ft-btn ft-btn-export', text: tt('Export MD') });
         exportButton.addEventListener('click', () => { void this.exportToday(); });
-        const gapsButton = actions.createEl('button', {
-            cls: 'ft-btn ft-btn-gaps',
-            text: tt('Gap score'),
-            attr: { 'data-tip': tt('Score unrecorded gaps and fill them') },
-        });
-        gapsButton.addEventListener('click', () => { this.plugin.openGapScoreModal(); });
         const statsButton = actions.createEl('button', { cls: 'ft-btn ft-btn-stats', text: tt('Statistics') });
         statsButton.addEventListener('click', () => { void this.plugin.openStats(); });
 
@@ -962,7 +955,6 @@ export class FakeTimeView extends ItemView {
         el.setAttr('data-kind', block.kind);
         if (!isBreak) el.addClass(`ft-quadrant-q${quadrantOf(block)}`);
         if (isBreak) el.addClass('ft-break');
-        if (block.isBackfill) el.addClass('is-backfill');
         if (this.selectedId === block.id) el.addClass('is-selected');
 
         const minHeight = isBreak ? MIN_BREAK_HEIGHT : MIN_BLOCK_HEIGHT;
@@ -1310,7 +1302,7 @@ export class FakeTimeView extends ItemView {
                 end: formatClock(timing.end),
             }));
             if (!isBreak) {
-                const score = ((block.actualSec ?? 0) / 60) * blockScore(block, settings);
+                const score = ((block.actualSec ?? 0) / 60) * (settings.scores[quadrantOf(block)] ?? 0);
                 parts.push(ttf('Score contribution +{score}', { score: score.toFixed(1) }));
             }
         } else if (block.status === 'current' && schedule.current) {
@@ -1326,7 +1318,7 @@ export class FakeTimeView extends ItemView {
                 end: formatClock(timing.end),
             }));
             if (!isBreak) {
-                const score = (block.plannedSec / 60) * blockScore(block, settings);
+                const score = (block.plannedSec / 60) * (settings.scores[quadrantOf(block)] ?? 0);
                 parts.push(ttf('Score contribution +{score}', { score: score.toFixed(1) }));
             }
         }
@@ -1543,7 +1535,7 @@ export class FakeTimeView extends ItemView {
                 }));
             }
             if (!isBreak) {
-                const score = ((block.actualSec ?? 0) / 60) * blockScore(block, settings);
+                const score = ((block.actualSec ?? 0) / 60) * (settings.scores[quadrantOf(block)] ?? 0);
                 lines.push(ttf('Score contribution +{score}', { score: score.toFixed(1) }));
             }
         } else if (block.status === 'current' && schedule.current) {
@@ -1574,7 +1566,7 @@ export class FakeTimeView extends ItemView {
                 }));
             }
             if (!isBreak) {
-                const score = (block.plannedSec / 60) * blockScore(block, settings);
+                const score = (block.plannedSec / 60) * (settings.scores[quadrantOf(block)] ?? 0);
                 lines.push(ttf('Score contribution +{score}', { score: score.toFixed(1) }));
             }
         }

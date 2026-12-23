@@ -900,11 +900,6 @@
     box-shadow: 0 0 0 2px var(--interactive-accent);
 }
 
-.ft-block.is-backfill {
-    border-style: dashed;
-    border-color: rgba(255, 255, 255, 0.45);
-}
-
 .ft-block.is-dragging {
     opacity: 0.4;
 }
@@ -1570,69 +1565,6 @@
     resize: vertical;
     font-family: var(--font-monospace);
     font-size: 0.82em;
-}
-
-.faketime-gap-list {
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-    max-height: 50vh;
-    margin: 8px 0;
-    overflow-y: auto;
-    overscroll-behavior: contain;
-}
-
-.faketime-gap-row {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 8px;
-    padding: 8px;
-    border: 1px solid var(--background-modifier-border);
-    border-radius: 8px;
-    background: var(--background-secondary);
-}
-
-.faketime-gap-info {
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-    min-width: 110px;
-}
-
-.faketime-gap-range {
-    font-weight: 600;
-    font-variant-numeric: tabular-nums;
-}
-
-.faketime-gap-duration {
-    color: var(--text-muted);
-    font-size: 0.85em;
-}
-
-.faketime-gap-controls {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: flex-end;
-    gap: 8px;
-    margin-left: auto;
-}
-
-.faketime-gap-field {
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-    color: var(--text-muted);
-    font-size: 0.82em;
-}
-
-.faketime-gap-field select,
-.faketime-gap-field input {
-    margin: 0;
-}
-
-.faketime-gap-score {
-    width: 72px;
 }
 
 .ft-chart-labels {

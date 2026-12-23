@@ -2,8 +2,6 @@ import { App, Modal, Notice, Setting } from 'obsidian';
 import type FakeTimePlugin from '../main';
 import { QUADRANTS, type Quadrant } from './types';
 import { tt, ttf, quadrantLabel } from './i18n';
-import type { GapRating, TimeGap } from './engine';
-import { formatClockRange, formatShortDuration } from './timing';
 
 export type AddBlockMode = 'add' | 'edit-pool' | 'edit-planned';
 
@@ -315,121 +313,6 @@ export class PresetModal extends Modal {
         this.newTitleEl.value = '';
         this.renderList();
         this.newTitleEl.focus();
-    }
-
-    onClose(): void {
-        this.contentEl.empty();
-    }
-}
-
-interface GapRow {
-    gap: TimeGap;
-    quadrant: Quadrant;
-    score: string;
-}
-
-/** Rate every unrecorded gap in today's elapsed timeline, then fill them. */
-export class GapScoreModal extends Modal {
-    private readonly rows: GapRow[];
-    private errorEl!: HTMLElement;
-
-    constructor(
-        app: App,
-        private readonly plugin: FakeTimePlugin,
-        gaps: TimeGap[],
-    ) {
-        super(app);
-        const defaultQuadrant: Quadrant = 'q2';
-        const defaultScore = plugin.settings.scores[defaultQuadrant] ?? 0.9;
-        this.rows = gaps.map((gap) => ({
-            gap,
-            quadrant: defaultQuadrant,
-            score: String(defaultScore),
-        }));
-    }
-
-    onOpen(): void {
-        const { contentEl } = this;
-        contentEl.empty();
-        contentEl.addClass('faketime-modal');
-        contentEl.createEl('h2', { text: tt('Gap score') });
-        contentEl.createDiv({
-            cls: 'faketime-modal-hint',
-            text: tt('Rate every unrecorded gap in today\'s elapsed timeline. The chosen quadrant gives its color; the score (0–5 per minute) gives its weight. Each rated gap is filled as a completed block and blends into today\'s color and score.'),
-        });
-
-        const settings = this.plugin.settings;
-        const list = contentEl.createDiv({ cls: 'faketime-gap-list' });
-        for (const row of this.rows) {
-            const item = list.createDiv({ cls: 'faketime-gap-row' });
-            const dot = item.createSpan({ cls: 'ft-dot' });
-            dot.style.backgroundColor = settings.colors[row.quadrant] ?? 'var(--interactive-accent)';
-            const info = item.createDiv({ cls: 'faketime-gap-info' });
-            info.createSpan({ cls: 'faketime-gap-range', text: formatClockRange(row.gap.start, row.gap.end) });
-            info.createSpan({
-                cls: 'faketime-gap-duration',
-                text: formatShortDuration(row.gap.durationSec),
-            });
-
-            const controls = item.createDiv({ cls: 'faketime-gap-controls' });
-            const quadrantField = controls.createEl('label', { cls: 'faketime-gap-field' });
-            quadrantField.createSpan({ text: tt('Quadrant') });
-            const select = quadrantField.createEl('select', { cls: 'faketime-gap-quadrant' });
-            for (const quadrant of QUADRANTS) {
-                select.createEl('option', {
-                    text: `${quadrantLabel(quadrant)} · ${settings.scores[quadrant] ?? 0} ${tt('points')}`,
-                    attr: { value: quadrant },
-                });
-            }
-            select.value = row.quadrant;
-
-            const scoreField = controls.createEl('label', { cls: 'faketime-gap-field' });
-            scoreField.createSpan({ text: `${tt('Score')} (0–5)` });
-            const scoreInput = scoreField.createEl('input', {
-                cls: 'faketime-gap-score',
-                attr: { type: 'number', min: '0', max: '5', step: '0.1', value: row.score },
-            });
-            select.addEventListener('change', () => {
-                row.quadrant = select.value as Quadrant;
-                row.score = String(settings.scores[row.quadrant] ?? 0);
-                scoreInput.value = row.score;
-                dot.style.backgroundColor = settings.colors[row.quadrant] ?? 'var(--interactive-accent)';
-            });
-            scoreInput.addEventListener('input', () => { row.score = scoreInput.value; });
-        }
-
-        this.errorEl = contentEl.createDiv({ cls: 'faketime-modal-error' });
-        new Setting(contentEl)
-            .addButton((button) => button
-                .setButtonText(tt('Cancel'))
-                .onClick(() => this.close()))
-            .addButton((button) => button
-                .setButtonText(ttf('Fill {count} gap(s)', { count: this.rows.length }))
-                .setCta()
-                .onClick(() => { void this.submit(); }));
-    }
-
-    private async submit(): Promise<void> {
-        const ratings: GapRating[] = [];
-        for (const row of this.rows) {
-            const score = Number(row.score);
-            if (!Number.isFinite(score) || score < 0 || score > 5) {
-                this.errorEl.setText(tt('Score must be between 0 and 5'));
-                return;
-            }
-            ratings.push({
-                start: row.gap.start,
-                end: row.gap.end,
-                quadrant: row.quadrant,
-                score,
-            });
-        }
-        const filled = await this.plugin.fillTimeGaps(ratings);
-        if (filled === 0) {
-            this.errorEl.setText(tt('No unrecorded gaps today'));
-            return;
-        }
-        this.close();
     }
 
     onClose(): void {

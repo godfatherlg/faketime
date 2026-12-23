@@ -129,15 +129,6 @@ function emptyQuadrantRecord(): Record<Quadrant, number> {
     return { q1: 0, q2: 0, q3: 0, q4: 0 };
 }
 
-/** Effective score per minute for a block: gap ratings can override the quadrant score. */
-export function blockScore(block: TowerBlock, settings: Settings): number {
-    if (typeof block.scoreOverride === 'number' && Number.isFinite(block.scoreOverride)) {
-        return Math.max(0, Math.min(5, block.scoreOverride));
-    }
-    const quadrant = block.quadrant ?? 'q1';
-    return settings.scores[quadrant] ?? 0;
-}
-
 /**
  * Completed blocks only: running/planned time never changes the day's score or
  * blended color, so ticking the clock every second costs nothing here.
@@ -155,7 +146,7 @@ export function summarizeDoneBlocks(blocks: TowerBlock[], settings: Settings): D
             continue;
         }
         const quadrant = block.quadrant ?? 'q1';
-        const score = blockScore(block, settings);
+        const score = settings.scores[quadrant] ?? 0;
         focusSec += actual;
         quadrantSec[quadrant] += actual;
         quadrantWeight[quadrant] += (actual / 60) * score;

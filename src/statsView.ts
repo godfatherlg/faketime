@@ -1,7 +1,7 @@
 import { ItemView, WorkspaceLeaf } from 'obsidian';
 import type FakeTimePlugin from '../main';
 import { achievementStats, lastNDays, type DayBar } from './engine';
-import { blockScore, computeSchedule, formatClock, formatShortDuration, standardTargetScore, summarizeDoneBlocks } from './timing';
+import { computeSchedule, formatClock, formatShortDuration, standardTargetScore, summarizeDoneBlocks } from './timing';
 import { QUADRANTS, type Quadrant, type TowerBlock } from './types';
 import { quadrantLabel, tt, ttf } from './i18n';
 
@@ -262,7 +262,7 @@ export class StatsView extends ItemView {
             parts.push(formatShortDuration(seconds));
             if (rangeText) parts.push(rangeText);
             if (!isBreak) {
-                const score = (seconds / 60) * blockScore(block, settings);
+                const score = (seconds / 60) * (settings.scores[quadrant] ?? 0);
                 parts.push(ttf('Score contribution +{score}', { score: score.toFixed(1) }));
             }
             row.createSpan({ cls: 'ft-day-row-meta', text: parts.join(' · ') });
