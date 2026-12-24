@@ -444,7 +444,10 @@ export function computeSchedule(tower: TowerBlock[], now: number): Schedule {
     if (currentBlock) {
         const elapsedSec = currentElapsedSec(currentBlock, now);
         if (currentBlock.openEnded) {
-            const start = currentBlock.runningSince ?? (now - elapsedSec * 1000);
+            // Derive the real start from elapsed time rather than runningSince:
+            // a plugin reload resets runningSince to "now", which would collapse
+            // the open-ended segment to zero width and leave a blank gap.
+            const start = now - elapsedSec * 1000;
             timings[currentBlock.id] = { start, end: now };
             current = {
                 block: currentBlock,

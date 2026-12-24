@@ -34,6 +34,7 @@ import {
     removePlannedBlock as engineRemovePlannedBlock,
     removePreset as engineRemovePreset,
     resumeCurrentAfterLoad,
+    rolloverDoneOnly,
     returnPlannedToPool as engineReturnPlannedToPool,
     schedulePoolBlock as engineSchedulePoolBlock,
     setPlannedOrder as engineSetPlannedOrder,
@@ -113,14 +114,20 @@ export default class FakeTimePlugin extends Plugin {
 
         const todayKey = dateKey(now);
         if (this.state.dayKey < todayKey) {
-            if (this.settings.journalAutoSave) {
-                try {
-                    await this.writeJournalFor(this.state, this.settings, false);
-                } catch {
-                    new Notice(tt('Could not write the journal note'));
+            const hasCurrent = this.state.tower.some((block) => block.status === 'current');
+            if (!hasCurrent) {
+                if (this.settings.journalAutoSave) {
+                    try {
+                        await this.writeJournalFor(this.state, this.settings, false);
+                    } catch {
+                        new Notice(tt('Could not write the journal note'));
+                    }
                 }
+                rolloverDoneOnly(this.state, this.settings, now);
+            } else {
+                // A task spanning midnight: keep timing without counting the offline gap.
+                resumeCurrentAfterLoad(this.state, now);
             }
-            archiveIfNeeded(this.state, this.settings, now, this.state.lastActiveAt);
         } else if (this.state.dayKey === todayKey) {
             resumeCurrentAfterLoad(this.state, now);
         }
@@ -401,26 +408,27 @@ export default class FakeTimePlugin extends Plugin {
         if (this.unloaded || this.rolloverPending) return;
         const now = Date.now();
         const todayKey = dateKey(now);
-        if (this.state.dayKey < todayKey) {
+        const hasCurrent = this.state.tower.some((block) => block.status === 'current');
+        // Midnight no longer force-closes the day: keep timing normally while a
+        // task is running, and only roll over once nothing is being timed.
+        if (this.state.dayKey < todayKey && !hasCurrent) {
             void this.performRollover(now);
             return;
         }
-        if (this.state.dayKey === todayKey) {
-            if (engineHandleSuspendGap(this.state, now, this.lastTickAt, SUSPEND_THRESHOLD_SEC)) {
-                this.lastTickAt = now;
-                this.lastNotifiedKey = null;
-                new Notice(tt('Inactive time was excluded from tracking'));
-                void this.commit();
-                return;
-            }
-            const watchEvents = engineTickParallelWatches(this.state, now, this.lastTickAt, this.settings);
-            if (watchEvents.dueEvents.length > 0 || watchEvents.pulseEvents.length > 0) {
-                this.lastTickAt = now;
-                this.state.lastActiveAt = now;
-                this.handleParallelReminderEvents(watchEvents);
-                void this.commit();
-                return;
-            }
+        if (engineHandleSuspendGap(this.state, now, this.lastTickAt, SUSPEND_THRESHOLD_SEC)) {
+            this.lastTickAt = now;
+            this.lastNotifiedKey = null;
+            new Notice(tt('Inactive time was excluded from tracking'));
+            void this.commit();
+            return;
+        }
+        const watchEvents = engineTickParallelWatches(this.state, now, this.lastTickAt, this.settings);
+        if (watchEvents.dueEvents.length > 0 || watchEvents.pulseEvents.length > 0) {
+            this.lastTickAt = now;
+            this.state.lastActiveAt = now;
+            this.handleParallelReminderEvents(watchEvents);
+            void this.commit();
+            return;
         }
         this.lastTickAt = now;
         this.state.lastActiveAt = now;
@@ -441,13 +449,27 @@ export default class FakeTimePlugin extends Plugin {
                     new Notice(tt('Could not write the journal note'));
                 }
             }
-            if (archiveIfNeeded(this.state, this.settings, now, this.lastTickAt)) {
+            if (rolloverDoneOnly(this.state, this.settings, now)) {
                 this.lastNotifiedKey = null;
                 this.lastTickAt = now;
                 await this.commit();
             }
         } finally {
             this.rolloverPending = false;
+        }
+    }
+
+    /**
+     * Midnight refresh on completion: archive yesterday's done blocks and move to
+     * today, keeping unfinished tasks in place so auto-start can pick up next.
+     * Runs before auto-start so a running next task never blocks the day change.
+     */
+    private async refreshDayBeforeAutoStart(now: number): Promise<void> {
+        if (this.state.dayKey >= dateKey(now)) return;
+        if (rolloverDoneOnly(this.state, this.settings, now)) {
+            this.lastNotifiedKey = null;
+            this.lastTickAt = now;
+            await this.commit();
         }
     }
 
@@ -1028,9 +1050,9 @@ export default class FakeTimePlugin extends Plugin {
         if (action === 'parallel') {
             const watch = (this.state.parallel ?? []).find((item) => item.id === watchId);
             if (!watch || !engineParallelWatchView(this.state, watch).eligible) return { ok: false, reason: 'stale' };
-            const paused = enginePauseCurrent(this.state, endAt, recordedSec);
+            const paused = enginePauseCurrent(this.state, endAt, recordedSec, true);
             if (!paused.hadCurrent) return { ok: false, reason: 'stale' };
-            const parentChainId = paused.plannedRemainder?.chainId ?? paused.done?.chainId;
+            const parentChainId = paused.plannedRemainder?.chainId ?? paused.done?.chainId ?? current.chainId;
             const started = engineStartParallelHandling(this.state, watch.id, Date.now(), parentChainId);
             if (!started) return { ok: false, reason: 'stale' };
             this.lastNotifiedKey = null;
@@ -1039,7 +1061,7 @@ export default class FakeTimePlugin extends Plugin {
         }
         if (action === 'pause') {
             const wasBreak = current.kind !== 'focus';
-            const result = enginePauseCurrent(this.state, endAt, recordedSec);
+            const result = enginePauseCurrent(this.state, endAt, recordedSec, true);
             if (!result.hadCurrent) return { ok: false, reason: 'stale' };
             const pending = this.pendingStartAfterOvertime;
             this.pendingStartAfterOvertime = null;
@@ -1060,6 +1082,7 @@ export default class FakeTimePlugin extends Plugin {
         if (this.settings.autoBreakAfterComplete && done.kind === 'focus') {
             engineInsertBreak(this.state, 'shortBreak', null, this.settings, true);
         }
+        await this.refreshDayBeforeAutoStart(now);
         if (this.settings.autoStartNext || forceStartNext) engineStartNextPlanned(this.state, Date.now());
         await this.commit();
         return { ok: true };
@@ -1132,6 +1155,9 @@ export default class FakeTimePlugin extends Plugin {
         if (this.settings.autoBreakAfterComplete && done.kind === 'focus') {
             engineInsertBreak(this.state, 'shortBreak', null, this.settings, true);
         }
+        // Refresh the day first (before auto-start), so the next task begins on
+        // the new day and an auto-started running task never blocks rollover.
+        await this.refreshDayBeforeAutoStart(now);
         if (this.settings.autoStartNext || options.forceStartNext === true) {
             engineStartNextPlanned(this.state, Date.now());
         }

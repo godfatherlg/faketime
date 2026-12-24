@@ -4,6 +4,7 @@ import {
     addPoolBlock,
     addPreset,
     archiveIfNeeded,
+    rolloverDoneOnly,
     breakEligibility,
     completeCurrent,
     createEmptyState,
@@ -306,6 +307,30 @@ describe('break blocks', () => {
 });
 
 describe('day history and stats', () => {
+    it('midnight refresh archives only done blocks and keeps reserved/pool/parallel for auto-start', () => {
+        const settings = createDefaultSettings();
+        const state = createEmptyState(at(23, 40));
+        const doneTask = addPoolBlock(state, { title: '已完成', minutes: 20, quadrant: 'q2' });
+        startPoolBlock(state, doneTask.id, at(23, 40));
+        completeCurrent(state, at(23, 55));
+        const reserved = addPoolBlock(state, { title: '明日首任务', minutes: 30, quadrant: 'q1' });
+        schedulePoolBlock(state, reserved.id);
+        addPoolBlock(state, { title: '池中任务', minutes: 15, quadrant: 'q3' });
+        const rolloverNow = at(0, 5, 24);
+        expect(rolloverDoneOnly(state, settings, rolloverNow)).toBe(true);
+        expect(state.dayKey).toBe('2026-12-24');
+        expect(state.history).toHaveLength(1);
+        expect(state.history[0].date).toBe('2026-12-23');
+        // Done was archived, but reserved and pool items remain intact for auto-start.
+        expect(state.tower.map((b) => b.title)).toEqual(['明日首任务']);
+        expect(state.tower[0].status).toBe('planned');
+        expect(state.pool.map((b) => b.title)).toEqual(['池中任务']);
+        expect(state.carryOver).toBeUndefined();
+        const started = startNextPlanned(state, rolloverNow)!;
+        expect(started.title).toBe('明日首任务');
+        expect(started.runningSince).toBe(rolloverNow);
+    });
+
     it('archives done blocks on rollover, clears the board, and builds 7-day bars', () => {
         const settings = createDefaultSettings();
         const state = createEmptyState(at(23, 40));
@@ -315,24 +340,28 @@ describe('day history and stats', () => {
         schedulePoolBlock(state, plannedTask.id);
         const leftover = addPoolBlock(state, { title: '整理笔记', minutes: 30, quadrant: 'q1' });
         startPoolBlock(state, leftover.id, at(23, 50));
-        // 00:05 next day: freeze 整理笔记 at midnight 00:00 -> only 10m belongs to Dec 23.
+        // Midnight no longer force-closes the day while 整理笔记 is still running.
         const rolloverNow = at(0, 5, 24);
+        expect(archiveIfNeeded(state, settings, rolloverNow)).toBe(false);
+        expect(state.dayKey).toBe('2026-12-23');
+        // Once the user finishes with nothing running, the day rolls over.
+        completeCurrent(state, rolloverNow);
         expect(archiveIfNeeded(state, settings, rolloverNow)).toBe(true);
         expect(state.dayKey).toBe('2026-12-24');
         expect(state.tower).toHaveLength(0);
         expect(state.history).toHaveLength(1);
         const record = state.history[0];
         expect(record.date).toBe('2026-12-23');
-        expect(record.focusSec).toBe(20 * 60); // 10m 写周报 + 10m 整理笔记 before midnight
-        expect(record.score).toBeCloseTo(10 * 0.7 + 10 * 0.9 + (24 * 60 - 20) * 0.3);
+        expect(record.focusSec).toBe(25 * 60); // 10m 写周报 + 15m 整理笔记 (23:50 -> 00:05)
+        expect(record.score).toBeCloseTo(10 * 0.7 + 15 * 0.9 + (24 * 60 - 25) * 0.3);
         expect(record.mixedColor).not.toBeNull();
-        // Midnight clears the board, but offers unfinished work for explicit carry-over.
+        // Rollover clears the board, but offers unfinished work for explicit carry-over.
         expect(state.pool).toHaveLength(0);
         expect(state.tower).toHaveLength(0);
-        // Includes 写周报's earlier paused remainder (20m planned - 10m done), plus current remainder and reservation.
-        expect(state.carryOver?.items.map((item) => item.title).sort()).toEqual(['写周报', '明日计划', '整理笔记'].sort());
-        expect(acceptCarryOver(state)).toBe(3);
-        expect(state.pool).toHaveLength(3);
+        // Includes 写周报's earlier paused remainder (20m planned - 10m done) plus the reservation.
+        expect(state.carryOver?.items.map((item) => item.title).sort()).toEqual(['写周报', '明日计划'].sort());
+        expect(acceptCarryOver(state)).toBe(2);
+        expect(state.pool).toHaveLength(2);
         expect(state.carryOver).toBeUndefined();
         expect(state.history[0].blocks.every((block) => block.status === 'done')).toBe(true);
 
@@ -1173,6 +1202,16 @@ describe('urgent placeholder, daily bucket and auto-next (0.3.4)', () => {
         expect(paused.plannedRemainder?.plannedSec).toBe(5 * 60);
         expect(paused.plannedRemainder?.doneSec).toBe(25 * 60);
 
+        // Overtime confirmation records only the chosen minutes; even when that
+        // is below plannedSec it must not spawn a future reserved remainder.
+        const s4 = createEmptyState(at(9));
+        const t4 = addPoolBlock(s4, { title: '超时确认暂停', minutes: 10, quadrant: 'q2' });
+        startPoolBlock(s4, t4.id, at(9));
+        const overtimePaused = pauseCurrent(s4, at(9, 30), 5 * 60, true);
+        expect(overtimePaused.done?.actualSec).toBe(5 * 60);
+        expect(overtimePaused.plannedRemainder).toBeNull();
+        expect(s4.tower.some((b) => b.status === 'planned')).toBe(false);
+
         const s3 = createEmptyState(at(9));
         const t3 = addPoolBlock(s3, { title: '再安排', minutes: 20, quadrant: 'q2' });
         const other = schedulePoolBlock(s3, addPoolBlock(s3, { title: '后面的', minutes: 10, quadrant: 'q1' }).id)!;
@@ -1379,6 +1418,20 @@ describe('parallel watch (Q2/Q3 hung on eligible Q1/Q3 main) and completed edits
         const finalSegment = finishParallelHandling(state, at(9, 22), 'final')!;
         expect(finalSegment.actualSec).toBe(120);
         expect(state.parallel).toHaveLength(0);
+
+        // Reloading the plugin mid-handling resets runningSince to "now"; the
+        // open-ended segment must still start at its real time and settle there.
+        const r = setupMain('q1', '主任务');
+        const rw = addPoolToParallelWatch(r, addPoolBlock(r, { title: '并行段', minutes: 30, quadrant: 'q2' }).id, settings)!;
+        pauseCurrent(r, at(9, 10));
+        startParallelHandling(r, rw.id, at(9, 10));
+        r.lastActiveAt = at(9, 13);
+        resumeCurrentAfterLoad(r, at(9, 13)); // 3 min elapsed before reload, runningSince -> at(9,13)
+        const sched = computeSchedule(r.tower, at(9, 13));
+        expect(Math.round(sched.timings[r.tower.find((b) => b.status === 'current')!.id].start)).toBe(at(9, 10));
+        const settled = finishParallelHandling(r, at(9, 13), 'temporary')!;
+        expect(settled.startedAt).toBe(at(9, 10));
+        expect(settled.endedAt).toBe(at(9, 13));
         // Generic pause during handling records a temporary segment instead of pending classification.
         const s2 = setupMain('q1');
         const watcher = addPoolToParallelWatch(s2, addPoolBlock(s2, { title: '通用打断', minutes: 10, quadrant: 'q2' }).id, settings)!;
@@ -1441,6 +1494,9 @@ describe('parallel watch (Q2/Q3 hung on eligible Q1/Q3 main) and completed edits
         startPoolBlock(mstate, main.id, at(23, 50));
         const wq = addPoolBlock(mstate, { title: '夜间Q2', minutes: 40, quadrant: 'q2' });
         const watch = addPoolToParallelWatch(mstate, wq.id, settings)!;
+        // Midnight does not archive while 夜间Q1 is still running.
+        expect(archiveIfNeeded(mstate, settings, at(0, 10, 24))).toBe(false);
+        pauseCurrent(mstate, at(0, 10, 24));
         expect(archiveIfNeeded(mstate, settings, at(0, 10, 24))).toBe(true);
         expect(mstate.parallel).toEqual([]);
         expect(mstate.carryOver?.items.some((item) => item.title === '夜间Q2' && item.quadrant === 'q2')).toBe(true);

@@ -690,6 +690,46 @@ export class FakeTimeView extends ItemView {
         }
         const laneCount = Math.max(1, Math.max(0, ...parallelTasks.map((t) => t.lane)) + 1);
 
+        // Blocks filtered by minRecordMin are too brief to be records or their own
+        // teeth, but their time still belongs to the main task they interrupted —
+        // do not carve a white hole in the main task's continuous band.
+        const mergeIntervals = (ivs: Array<{ start: number; end: number }>, tol = 1000): Array<{ start: number; end: number }> => {
+            const sorted = ivs.slice().sort((a, b) => a.start - b.start);
+            const out: Array<{ start: number; end: number }> = [];
+            for (const iv of sorted) {
+                const last = out[out.length - 1];
+                if (last && iv.start - last.end <= tol) last.end = Math.max(last.end, iv.end);
+                else out.push({ ...iv });
+            }
+            return out;
+        };
+        const ignored: Item[] = this.plugin.state.tower
+            .filter((block) => this.isIgnoredShortBlock(block, settings))
+            .map((block) => ({ block, interval: intervalOf(block) }))
+            .filter((item): item is Item => item.interval !== null);
+        const mainTasks = tasks.filter((t) => !t.parallel);
+        const taskChain = (t: Task): string | undefined => t.blocks.find((b) => b.chainId)?.chainId;
+        for (const ig of ignored) {
+            const s = ig.interval.start;
+            const e = ig.interval.end;
+            let host = mainTasks.find((t) => ig.block.chainId && taskChain(t) === ig.block.chainId);
+            if (!host) {
+                let best = Infinity;
+                for (const t of mainTasks) {
+                    const dist = Math.max(0, t.firstStart - e, s - t.lastEnd);
+                    const inside = s >= t.firstStart - 120000 && e <= t.lastEnd + 120000;
+                    const score = inside ? 0 : dist;
+                    if (score < best && dist <= 120000) { best = score; host = t; }
+                }
+            }
+            if (host) host.intervals.push({ start: s, end: e });
+        }
+        for (const t of tasks) {
+            t.intervals = mergeIntervals(t.intervals, 1000);
+            t.firstStart = Math.min(...t.intervals.map((iv) => iv.start));
+            t.lastEnd = Math.max(...t.intervals.map((iv) => iv.end));
+        }
+
         // ---- Geometry (in .ft-tower pixel space) ----
         const CH = 20;
         const leftOuter = 44;

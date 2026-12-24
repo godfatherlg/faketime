@@ -344,7 +344,7 @@ function finishParallelHandlingInternal(
     const watchId = current.parallelWatchId;
     const wallElapsed = Math.max(0, currentElapsedSec(current, now));
     const elapsedSec = clampRecordedSec(wallElapsed, actualSecOverride);
-    const startMs = current.runningSince ?? (now - wallElapsed * 1000);
+    const startMs = now - wallElapsed * 1000;
     const ended: TowerBlock = {
         ...current,
         status: 'done',
@@ -722,11 +722,12 @@ function pauseParts(
     now: number,
     remainderId: string,
     actualSecOverride?: number,
+    suppressRemainder = false,
 ): { doneBlock: TowerBlock | null; plannedRemainder: TowerBlock | null } {
     const wallElapsed = currentElapsedSec(current, now);
     const elapsedSec = clampRecordedSec(wallElapsed, actualSecOverride);
     const priorDone = Math.max(0, current.doneSec ?? 0);
-    const startMs = current.runningSince ?? (now - wallElapsed * 1000);
+    const startMs = now - wallElapsed * 1000;
     const chainId = current.chainId ?? uid('ch');
     const sourceId = current.sourceId ?? `task:${current.id}`;
     let doneBlock: TowerBlock | null = null;
@@ -774,7 +775,7 @@ function pauseParts(
         };
     }
     let plannedRemainder: TowerBlock | null = null;
-    if (current.kind === 'focus' && !current.openEnded) {
+    if (!suppressRemainder && current.kind === 'focus' && !current.openEnded) {
         const remainingSec = current.plannedSec - elapsedSec;
         if (remainingSec > 0.5) {
             plannedRemainder = {
@@ -796,7 +797,12 @@ function pauseParts(
     return { doneBlock, plannedRemainder };
 }
 
-function pauseCurrentInternal(state: FtState, now: number, actualSecOverride?: number): PauseResult {
+function pauseCurrentInternal(
+    state: FtState,
+    now: number,
+    actualSecOverride?: number,
+    suppressRemainder = false,
+): PauseResult {
     const runningNow = state.tower.find((block) => block.status === 'current');
     if (runningNow?.openEnded && runningNow.parallelWatchId) {
         const doneBlock = finishParallelHandlingInternal(state, now, 'temporary', actualSecOverride);
@@ -806,15 +812,20 @@ function pauseCurrentInternal(state: FtState, now: number, actualSecOverride?: n
     const { done, current, planned } = splitTower(state.tower);
     state.lastActiveAt = now;
     if (!current) return { done: null, plannedRemainder: null, hadCurrent: false };
-    const { doneBlock, plannedRemainder } = pauseParts(current, now, uid('p'), actualSecOverride);
+    const { doneBlock, plannedRemainder } = pauseParts(current, now, uid('p'), actualSecOverride, suppressRemainder);
     if (doneBlock) done.push(doneBlock);
     if (plannedRemainder) planned.unshift(plannedRemainder);
     state.tower = joinTower(done, null, planned);
     return { done: doneBlock, plannedRemainder, hadCurrent: true };
 }
 
-export function pauseCurrent(state: FtState, now: number, actualSecOverride?: number): PauseResult {
-    return pauseCurrentInternal(state, now, actualSecOverride);
+export function pauseCurrent(
+    state: FtState,
+    now: number,
+    actualSecOverride?: number,
+    suppressRemainder = false,
+): PauseResult {
+    return pauseCurrentInternal(state, now, actualSecOverride, suppressRemainder);
 }
 
 /** Add seconds to the remaining estimate of the running block (stacks on repeat). */
@@ -888,7 +899,7 @@ export function completeCurrent(state: FtState, now: number, actualSecOverride?:
     if (!current) return null;
     const wallElapsed = Math.max(0, currentElapsedSec(current, now));
     const elapsedSec = clampRecordedSec(wallElapsed, actualSecOverride);
-    const startMs = current.runningSince ?? (now - wallElapsed * 1000);
+    const startMs = now - wallElapsed * 1000;
     const doneBlock: TowerBlock = {
         ...current,
         status: 'done',
@@ -969,7 +980,7 @@ export function stopUrgentPlaceholder(state: FtState, now: number, actualSecOver
     if (!current || !current.openEnded || current.parallelWatchId) return null;
     const wallElapsed = Math.max(0, currentElapsedSec(current, now));
     const elapsedSec = clampRecordedSec(wallElapsed, actualSecOverride);
-    const startMs = current.runningSince ?? (now - wallElapsed * 1000);
+    const startMs = now - wallElapsed * 1000;
     const ended: TowerBlock = {
         ...current,
         status: 'done',
@@ -1621,6 +1632,9 @@ export function archiveIfNeeded(
     if (state.dayKey === today) return false;
     // System clock / timezone moved backward: never wipe or re-date the board.
     if (state.dayKey > today) return false;
+    // Never force-close the day at midnight while a task is still running.
+    // Rollover happens only when nothing is being timed any more.
+    if (state.tower.some((block) => block.status === 'current')) return false;
 
     const nextMidnight = localMidnightMs(state.dayKey, true);
     if (!Number.isFinite(nextMidnight)) {
@@ -1717,6 +1731,26 @@ export function archiveIfNeeded(
     state.tower = [];
     state.pool = [];
     state.parallel = [];
+    state.dayKey = today;
+    state.lastActiveAt = now;
+    return true;
+}
+
+/**
+ * Midnight "refresh" when the user finishes a task with nothing running:
+ * archive only the completed done blocks into yesterday's history and advance
+ * the day key, while keeping every unfinished item (reserved / pool / parallel)
+ * in place so an auto-started next task can pick up seamlessly in the new day.
+ */
+export function rolloverDoneOnly(state: FtState, settings: Settings, now: number): boolean {
+    const today = dateKey(now);
+    if (!state.dayKey || state.dayKey >= today) return false;
+    const { done, current, planned } = splitTower(state.tower);
+    const chronologicalDone = done.slice().sort((a, b) => (a.startedAt ?? 0) - (b.startedAt ?? 0));
+    if (chronologicalDone.length > 0) {
+        upsertHistoryRecord(state, recordFromBlocks(state.dayKey, chronologicalDone, settings), settings);
+    }
+    state.tower = joinTower([], current, planned);
     state.dayKey = today;
     state.lastActiveAt = now;
     return true;
