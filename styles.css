@@ -1,4 +1,4 @@
-/* faketime — building-block time planner */
+﻿/* faketime — building-block time planner */
 
 .workspace-leaf-content[data-type="faketime-view"] .view-content {
     padding: 0;
@@ -2105,40 +2105,95 @@
 .faketime-confirm-actions { display:flex; justify-content:flex-end; gap:8px; }
 .ft-btn-confirm-done { background:var(--text-warning,#d97706); color:#fff; }
 
-/* 0.3.4 weights, completed hatch, pause waterway and comb teeth */
+/* tower task rails: continuous colored spines + flush teeth, no grid, no gaps */
 .ft-block { z-index: 1; }
-.ft-block.ft-done::after {
-    content: '';
-    position: absolute;
-    inset: 0;
-    pointer-events: none;
-    border-radius: inherit;
-    opacity: .72;
-    background-image:
-        repeating-linear-gradient(45deg, rgba(255,255,255,.28) 0 2px, transparent 2px 7px),
-        repeating-linear-gradient(-45deg, rgba(0,0,0,.14) 0 2px, transparent 2px 9px);
-}
+.ft-block.ft-done { box-shadow: none; }
+.ft-block.ft-break { background-image: none; }
 .ft-block.ft-done > :not(.faketime-sr-only) { position: relative; z-index: 1; }
-.ft-block.ft-done > .faketime-sr-only { position: absolute !important; width: 1px !important; height: 1px !important; overflow: hidden !important; clip: rect(0, 0, 0, 0) !important; pointer-events: none !important; }
-.ft-block.is-comb-tooth { left: 64px; }
-.ft-chain-rail {
-    position: absolute;
-    left: 34px;
-    width: 5px;
-    border-radius: 3px;
-    opacity: .78;
-    z-index: 0;
-    pointer-events: none;
+.ft-block.ft-done > .faketime-sr-only {
+    position: absolute !important;
+    width: 1px !important;
+    height: 1px !important;
+    overflow: hidden !important;
+    clip: rect(0, 0, 0, 0) !important;
+    pointer-events: none !important;
 }
-.ft-chain-branch {
+.ft-rail {
     position: absolute;
-    left: 34px;
-    width: 33px;
-    border-radius: 3px;
-    opacity: .42;
+    width: 20px;
     z-index: 0;
-    pointer-events: none;
+    pointer-events: auto;
+    cursor: pointer;
+    box-sizing: border-box;
 }
+.ft-rail:focus-visible {
+    outline: 2px solid var(--interactive-accent);
+    outline-offset: 1px;
+}
+.ft-card-outline {
+    position: absolute;
+    z-index: 6;
+    pointer-events: none;
+    box-sizing: border-box;
+    border: 2px solid var(--ft-outline-color, var(--interactive-accent));
+    border-radius: 12px;
+    opacity: 0;
+    transition: opacity 0.1s ease;
+    box-shadow:
+        0 0 0 1px rgba(255, 255, 255, 0.28),
+        0 0 12px var(--ft-outline-color, var(--interactive-accent));
+}
+.ft-card-outline.is-visible {
+    opacity: 1;
+}
+.ft-outline-parent {
+    left: 42px;
+    right: 4px;
+}
+.ft-outline-child {
+    left: 62px;
+    right: 4px;
+}
+.ft-rail-left {
+    left: 44px;
+    border-radius: 10px 0 0 10px;
+}
+.ft-rail-right {
+    border-radius: 0 10px 10px 0;
+}
+.ft-block.is-flush-neighbor {
+    border-radius: 0 !important;
+    border-width: 0 !important;
+}
+.ft-block.ft-done.is-tiny .ft-block-title-wrap {
+    display: none;
+}
+.ft-block.ft-rail-block {
+    left: var(--ft-rail-left, 64px);
+    right: var(--ft-rail-right, 6px);
+    border-width: 0 !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
+    padding-left: 8px;
+    padding-right: 8px;
+}
+.ft-block.ft-rail-block.ft-done:hover {
+    box-shadow: inset 0 0 0 2px var(--interactive-accent) !important;
+}
+.ft-block.ft-rail-block.ft-planned:hover,
+.ft-block.ft-rail-block.ft-current:hover {
+    box-shadow: inset 0 0 0 2px var(--ft-block-color, var(--interactive-accent)) !important;
+}
+.ft-block.ft-rail-block.is-selected:not(.is-dragging) {
+    box-shadow: inset 0 0 0 2px var(--interactive-accent) !important;
+}
+.ft-block.is-rail-continuation .ft-block-title {
+    display: none;
+}
+.ft-block.is-rail-continuation .ft-block-title-wrap {
+    gap: 0;
+}
+
 .faketime-preset-new-weight,
 .faketime-preset-weight {
     width: 58px;
@@ -2227,3 +2282,50 @@
 .ft-tower-scroll {
     scrollbar-gutter: stable both-edges;
 }
+
+/* ---- SVG continuous task shapes + transparent interactive block layer ---- */
+.ft-tower-layers {
+    position: absolute;
+    left: 0;
+    top: 0;
+    z-index: 0;
+    pointer-events: none;
+    overflow: visible;
+}
+.ft-task-shape {
+    pointer-events: auto;
+    cursor: pointer;
+    transition: opacity 0.12s ease, filter 0.12s ease;
+}
+.ft-task-shape.is-anchor {
+    stroke: var(--ft-anchor-color, var(--interactive-accent));
+    stroke-width: 2;
+    stroke-linejoin: round;
+    filter: brightness(1.06);
+}
+.ft-task-shape.is-dim,
+.ft-block.is-dim { opacity: 0.28; }
+.ft-block {
+    background: transparent !important;
+    border: none !important;
+    box-shadow: none !important;
+    border-radius: 0 !important;
+    left: var(--ft-col-left, 56px) !important;
+    right: var(--ft-col-right, auto) !important;
+    width: var(--ft-col-width, auto) !important;
+    color: var(--ft-text-color, var(--text-normal));
+}
+.ft-block.ft-done:hover,
+.ft-block.ft-planned:hover,
+.ft-block.ft-current:hover,
+.ft-block.is-selected:not(.is-dragging) {
+    box-shadow: none !important;
+}
+.ft-block.is-anchor { filter: brightness(1.06); }
+
+.ft-tree-lines { display: none !important; }
+.ft-now-line { border-top-color: var(--text-muted); opacity: 0.65; }
+.ft-now-label { background: var(--text-muted); }
+
+.ft-block.is-slab .ft-block-row, .ft-block.is-slab .ft-block-title-wrap, .ft-block.is-slab .ft-block-meta, .ft-block.is-slab .ft-block-actions, .ft-block.is-slab .ft-block-badge { display: none !important; }
+.ft-block.is-tiny .ft-block-title-wrap { display: none !important; }

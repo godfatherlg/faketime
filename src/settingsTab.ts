@@ -20,6 +20,7 @@ const NUMBER_LIMITS: Record<string, { min: number; max: number }> = {
     autoFollowIntervalMin: { min: 1, max: 120 },
     notifyVolume: { min: 0, max: 100 },
     parallelIntervalMin: { min: 1, max: 240 },
+    minRecordMin: { min: 0, max: 60 },
 };
 
 const BOOLEAN_KEYS = new Set([
@@ -152,7 +153,7 @@ export class FakeTimeSettingTab extends PluginSettingTab {
                                         }
                                         const num = Number(text.inputEl.value);
                                         if (!Number.isFinite(num) || num < band.min - 1e-9 || num > band.max + 1e-9) {
-                                            new Notice(tt('Weight must be 0.00–0.20, 0.41–0.60, 0.61–0.80 or 0.81–1.00 (0.21–0.40 is reserved for Daily)'));
+                                            new Notice(tt('Weight must be between 0 and 1'));
                                             text.inputEl.value = String(this.plugin.settings.scores[quadrant]);
                                             return;
                                         }
@@ -179,7 +180,7 @@ export class FakeTimeSettingTab extends PluginSettingTab {
                 items: [
                     {
                         name: tt('Default quadrant colors and scores'),
-                        desc: tt('Restore the original quadrant palette and 1.0 / 0.8 / 0.5 / 0.1 scores plus daily 0.3.'),
+                        desc: tt('Restore the default quadrant palette and 0.90 / 0.70 / 0.50 / 0.10 scores plus daily 0.30.'),
                         action: () => { void this.restoreDefaults(); },
                     },
                 ],
@@ -285,16 +286,9 @@ export class FakeTimeSettingTab extends PluginSettingTab {
                         },
                     },
                     {
-                        name: tt('Color of finished blocks'),
-                        desc: tt('Choose whether finished tower blocks all take the daily blended color, or keep their quadrant color. The score pill and meter always show the daily blend.'),
-                        control: {
-                            type: 'dropdown',
-                            key: 'doneColorMode',
-                            options: {
-                                blend: tt('Daily blend'),
-                                quadrant: tt('By quadrant color'),
-                            },
-                        },
+                        name: tt('Ignore very short completed segments'),
+                        desc: tt('Completed segments shorter than this many minutes are treated as no record and not drawn on the tower (0 = draw all).'),
+                        control: { type: 'number', key: 'minRecordMin', min: 0, max: 60, step: 1 },
                     },
                     {
                         name: tt('Insert a short break automatically after completing a focus block'),

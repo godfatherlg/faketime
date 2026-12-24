@@ -1,4 +1,4 @@
-import { ItemView, Notice, WorkspaceLeaf, setIcon } from 'obsidian';
+import { ItemView, Menu, Notice, WorkspaceLeaf, setIcon } from 'obsidian';
 import type FakeTimePlugin from '../main';
 import { canAddParallelWatch, immediateBreakEligibility, parallelWatchView, type BreakEligibility } from './engine';
 import {
@@ -16,7 +16,6 @@ import {
     URGENT_COLOR,
     computeSchedule,
     contrastTextColor,
-    doneShadowRatio,
     elapsedDaySec,
     formatClock,
     formatShortDuration,
@@ -161,6 +160,7 @@ function startOfLocalDay(now: number): number {
 
 export class FakeTimeView extends ItemView {
     private selectedId: string | null = null;
+    private hoveredTaskKey: string | null = null;
     private dragState: DragState | null = null;
     private tickHandle: number | null = null;
     private tooltipEl: HTMLElement | null = null;
@@ -499,52 +499,314 @@ export class FakeTimeView extends ItemView {
         }
     }
 
-    private renderChainOverlays(tower: HTMLElement, schedule: Schedule, settings: Settings): void {
-        for (const el of Array.from(tower.querySelectorAll('.ft-chain-layer'))) el.remove();
-        const groups = new Map<string, { minStart: number; maxEnd: number; sample: TowerBlock; count: number }>();
-        const teeth: TowerBlock[] = [];
-        for (const block of this.plugin.state.tower) {
-            if (block.kind !== 'focus' || block.daily || block.pendingClassify) continue;
+    private isIgnoredShortBlock(block: TowerBlock, settings: Settings): boolean {
+        const minMin = settings.minRecordMin ?? 0;
+        if (minMin <= 0 || block.status !== 'done') return false;
+        const sec = block.startedAt !== undefined && block.endedAt !== undefined
+            ? (block.endedAt - block.startedAt) / 1000
+            : (block.actualSec ?? 0);
+        return sec < minMin * 60;
+    }
+
+    private renderChainGroups(tower: HTMLElement, schedule: Schedule, settings: Settings): void {
+        // Remove previous visual layer and reset block styling.
+        for (const sel of ['.ft-tower-layers', '.ft-task-band', '.ft-lane-badge', '.ft-spine-line', '.ft-rail', '.ft-card-outline']) {
+            for (const el of Array.from(tower.querySelectorAll(sel))) el.remove();
+        }
+        for (const el of Array.from(tower.querySelectorAll<HTMLElement>('.ft-block'))) {
+            for (const cls of [
+                'ft-rail-block', 'ft-rail-parent', 'ft-rail-child',
+                'is-chain-segment', 'is-chain-continuation', 'is-chain-holder',
+                'is-comb-main', 'is-comb-inserted', 'has-comb-right',
+                'is-rail-continuation', 'is-flush-neighbor', 'is-card-hover',
+                'is-band-cont', 'is-band-hover', 'is-lane-segment', 'ft-layered',
+                'is-anchor', 'is-dim',
+            ]) el.removeClass(cls);
+            el.setCssProps({
+                '--ft-rail-left': '', '--ft-rail-right': '',
+                '--ft-radius-top': '', '--ft-radius-bottom': '',
+                '--ft-col-left': '', '--ft-col-right': '', '--ft-col-width': '',
+                '--ft-text-color': '',
+            });
+        }
+
+        const intervalOf = (block: TowerBlock): { start: number; end: number } | null => {
+            if (block.status === 'done' && block.startedAt !== undefined && block.endedAt !== undefined) {
+                return { start: block.startedAt, end: block.endedAt };
+            }
             const timing = schedule.timings[block.id];
-            if (!timing) continue;
-            if (block.parentChainId) teeth.push(block);
-            if (block.chainId) {
-                const existing = groups.get(block.chainId);
-                if (existing) {
-                    existing.minStart = Math.min(existing.minStart, timing.start);
-                    existing.maxEnd = Math.max(existing.maxEnd, timing.end);
-                    existing.count++;
-                } else {
-                    groups.set(block.chainId, { minStart: timing.start, maxEnd: timing.end, sample: block, count: 1 });
-                }
+            return timing ? { start: timing.start, end: timing.end } : null;
+        };
+        interface Item { block: TowerBlock; interval: { start: number; end: number } }
+        const items: Item[] = this.plugin.state.tower
+            .filter((block) => !this.isIgnoredShortBlock(block, settings))
+            .map((block) => ({ block, interval: intervalOf(block) }))
+            .filter((item): item is Item => item.interval !== null)
+            .sort((a, b) => a.interval.start - b.interval.start);
+        const intervalById = new Map(items.map((item) => [item.block.id, item.interval]));
+        const blockEl = (id: string): HTMLElement | null => Array.from(tower.querySelectorAll<HTMLElement>('.ft-block'))
+            .find((candidate) => candidate.getAttribute('data-id') === id) ?? null;
+        const isParallel = (block: TowerBlock): boolean => block.parallel === true || !!block.parallelWatchId;
+        const activeWatches = this.plugin.state.parallel ?? [];
+
+        const colorOf = (block: TowerBlock): string => {
+            const el = blockEl(block.id);
+            const v = el?.style.getPropertyValue('--ft-block-color').trim();
+            if (v) return v;
+            if (block.daily) return DAILY_COLOR;
+            if (block.pendingClassify) return URGENT_COLOR;
+            if (block.kind !== 'focus') return BREAK_COLOR;
+            return weightTintColor(quadrantColor(settings, block.quadrant ?? 'q1'), effectiveBlockWeight(block, settings));
+        };
+        const filled = (color: string, solid: boolean): string => solid
+            ? color
+            : `color-mix(in srgb, ${color} 42%, var(--background-primary))`;
+
+        // ---- Group blocks into tasks ----
+        interface Task {
+            key: string;
+            blocks: TowerBlock[];
+            intervals: Array<{ start: number; end: number }>;
+            parallel: boolean;
+            watchId?: string;
+            color: string;
+            solid: boolean;
+            lane: number;
+            interrupted: boolean;
+            firstStart: number;
+            lastEnd: number;
+        }
+        const taskMap = new Map<string, Task>();
+        const addToTask = (key: string, block: TowerBlock, iv: { start: number; end: number }, parallel: boolean): void => {
+            const existing = taskMap.get(key);
+            if (existing) {
+                existing.blocks.push(block);
+                existing.intervals.push(iv);
+            } else {
+                taskMap.set(key, {
+                    key,
+                    blocks: [block],
+                    intervals: [iv],
+                    parallel,
+                    watchId: block.parallelWatchId,
+                    color: colorOf(block),
+                    solid: false,
+                    lane: 0,
+                    interrupted: false,
+                    firstStart: iv.start,
+                    lastEnd: iv.end,
+                });
+            }
+        };
+        // Parallel tasks: group by watchId (same watch across multiple sessions = one task).
+        const parallelKeys = new Map<string, string>();
+        for (const item of items) {
+            const b = item.block;
+            if (!isParallel(b)) continue;
+            const key = b.parallelWatchId ?? b.chainId ?? b.title;
+            parallelKeys.set(b.id, `p:${key}`);
+            addToTask(`p:${key}`, b, item.interval, true);
+        }
+        // Non-parallel tasks: by chainId, else consecutive same-title+quadrant (legacy).
+        const noChain: Item[] = [];
+        for (const item of items) {
+            const b = item.block;
+            if (isParallel(b)) continue;
+            if (b.chainId) addToTask(`m:${b.chainId}`, b, item.interval, false);
+            else noChain.push(item);
+        }
+        let legacyKey = 0;
+        let legacyTitle = '';
+        let legacyQuad = '';
+        let legacyLastEnd = -Infinity;
+        for (const item of noChain) {
+            const b = item.block;
+            const same = legacyTitle === b.title && legacyQuad === (b.quadrant ?? 'q1')
+                && item.interval.start - legacyLastEnd >= -1000
+                && item.interval.start - legacyLastEnd <= 30 * 60000;
+            if (!same) legacyKey++;
+            legacyTitle = b.title;
+            legacyQuad = b.quadrant ?? 'q1';
+            legacyLastEnd = item.interval.end;
+            addToTask(`m:legacy:${legacyKey}`, b, item.interval, false);
+        }
+
+        const tasks = Array.from(taskMap.values());
+        for (const task of tasks) {
+            task.intervals.sort((a, b) => a.start - b.start);
+            task.firstStart = task.intervals[0].start;
+            task.lastEnd = Math.max(...task.intervals.map((iv) => iv.end));
+            task.blocks.sort((a, b) => (intervalById.get(a.id)?.start ?? 0) - (intervalById.get(b.id)?.start ?? 0));
+            const watchActive = task.watchId ? activeWatches.some((w) => w.id === task.watchId) : false;
+            task.solid = task.blocks.every((b) => b.status === 'done') && !watchActive;
+            // A non-parallel task is "interrupted" (gets a left channel) if it was split
+            // into multiple segments or other tasks happened inside its span.
+            const others = items.filter((it) => !task.blocks.some((b) => b.id === it.block.id));
+            task.interrupted = task.intervals.length > 1 || others.some((it) =>
+                it.interval.start >= task.firstStart - 1000 && it.interval.end <= task.lastEnd + 1000);
+        }
+        // Parallel lanes: honour each watch's fixed lane (assigned when created,
+        // reused only after it completes). Legacy watches without a lane get one
+        // that does not collide with still-unfinished parallel tasks.
+        const parallelTasks = tasks.filter((t) => t.parallel).sort((a, b) => a.firstStart - b.firstStart);
+        const usedLanes = new Set<number>();
+        for (const t of parallelTasks) {
+            const watch = t.watchId ? activeWatches.find((w) => w.id === t.watchId) : undefined;
+            if (typeof watch?.lane === 'number') {
+                t.lane = Math.max(0, watch.lane);
+                usedLanes.add(t.lane);
             }
         }
-        const parentIds = new Set(teeth.map((block) => block.parentChainId).filter((id): id is string => !!id));
-        for (const [chainId, group] of groups) {
-            if (group.count < 2 && !parentIds.has(chainId)) continue;
-            const top = this.timeToY(group.maxEnd);
-            const bottom = this.timeToY(group.minStart);
-            const height = bottom - top;
-            if (height < 4) continue;
-            const color = weightTintColor(
-                quadrantColor(settings, group.sample.quadrant ?? 'q1'),
-                effectiveBlockWeight(group.sample, settings),
-            );
-            const rail = tower.createDiv({ cls: 'ft-chain-rail ft-chain-layer' });
-            rail.setCssStyles({ top: `${Math.round(top)}px`, height: `${Math.round(height)}px`, backgroundColor: color });
+        const unused = () => {
+            let n = 0;
+            while (usedLanes.has(n)) n++;
+            return n;
+        };
+        for (const t of parallelTasks) {
+            const watch = t.watchId ? activeWatches.find((w) => w.id === t.watchId) : undefined;
+            if (typeof watch?.lane === 'number') continue;
+            if (t.solid) { t.lane = 0; continue; }
+            const lane = unused();
+            t.lane = lane;
+            usedLanes.add(lane);
         }
-        for (const block of teeth) {
-            const timing = schedule.timings[block.id];
-            if (!timing) continue;
-            const top = this.timeToY(timing.end);
-            const bottom = this.timeToY(timing.start);
-            const height = Math.max(8, bottom - top);
-            const color = weightTintColor(
-                quadrantColor(settings, block.quadrant ?? 'q2'),
-                effectiveBlockWeight(block, settings),
-            );
-            const branch = tower.createDiv({ cls: 'ft-chain-branch ft-chain-layer' });
-            branch.setCssStyles({ top: `${Math.round(top)}px`, height: `${Math.round(height)}px`, backgroundColor: color });
+        const laneCount = Math.max(1, Math.max(0, ...parallelTasks.map((t) => t.lane)) + 1);
+
+        // ---- Geometry (in .ft-tower pixel space) ----
+        const CH = 20;
+        const leftOuter = 44;
+        const BASE_L = leftOuter + CH;
+        const totalWidth = tower.clientWidth || 600;
+        const rightEdge = totalWidth - 6;
+        const BASE_R = Math.max(BASE_L + 80, rightEdge - laneCount * CH);
+        const baseWidth = BASE_R - BASE_L;
+        const nowMs = this.timelineNowMs;
+        const yOf = (t: number): number => this.timeToY(t);
+
+        // One continuous polygon per task: channel (spine) + all its teeth.
+        const buildPath = (task: Task): string => {
+            const top = task.solid ? task.lastEnd : Math.max(task.lastEnd, nowMs);
+            const yTop = Math.round(yOf(top));
+            const yBot = Math.round(yOf(task.firstStart));
+            const segs = task.intervals;
+            const d: string[] = [];
+            const hasLeft = !task.parallel && task.interrupted;
+            const hasRight = task.parallel;
+            if (hasLeft) {
+                const chL = leftOuter;
+                d.push(`M ${chL} ${yTop}`, `V ${yBot}`, `H ${BASE_L}`);
+                for (const s of segs) {
+                    d.push(`V ${Math.round(yOf(s.start))}`, `H ${BASE_R}`, `V ${Math.round(yOf(s.end))}`, `H ${BASE_L}`);
+                }
+                d.push(`V ${yTop}`, 'Z');
+            } else if (hasRight) {
+                const bandR = BASE_R + (task.lane + 1) * CH;
+                d.push(`M ${bandR} ${yTop}`, `V ${yBot}`, `H ${BASE_R}`);
+                for (const s of segs) {
+                    d.push(`V ${Math.round(yOf(s.start))}`, `H ${BASE_L}`, `V ${Math.round(yOf(s.end))}`, `H ${BASE_R}`);
+                }
+                d.push(`V ${yTop}`, `H ${bandR}`, 'Z');
+            } else {
+                // Plain uninterrupted task: one narrow base-width tooth (or several if legacy).
+                for (const s of segs) {
+                    d.push(`M ${BASE_L} ${Math.round(yOf(s.end))}`, `H ${BASE_R}`,
+                        `V ${Math.round(yOf(s.start))}`, `H ${BASE_L}`, 'Z');
+                }
+            }
+            return d.join(' ');
+        };
+
+        // ---- Render SVG layer (behind blocks, above hour lines) ----
+        const svg = tower.createSvg('svg', { cls: 'ft-tower-layers' });
+        svg.setAttribute('aria-hidden', 'true');
+        svg.setAttribute('width', String(totalWidth));
+        const maxHeight = Math.max(1, tower.clientHeight || parseFloat(tower.style.height || '0') || 1000);
+        svg.setAttribute('height', String(maxHeight));
+        tower.insertBefore(svg, tower.firstChild);
+
+        // Draw order: earlier-created tasks on top (later in DOM). Main/lane0 in front of lane1.
+        const drawOrder = tasks.slice().sort((a, b) => {
+            if (a.parallel && b.parallel) return b.lane - a.lane;
+            return b.firstStart - a.firstStart;
+        });
+        const pathByTask = new Map<string, SVGPathElement>();
+        const blocksByTask = new Map<string, HTMLElement[]>();
+        for (const task of drawOrder) {
+            const path = svg.createSvg('path');
+            path.setAttribute('d', buildPath(task));
+            path.setAttribute('class', 'ft-task-shape');
+            path.setAttribute('fill', filled(task.color, task.solid));
+            path.dataset.task = task.key;
+            const rep = task.blocks.find((b) => b.status === 'current')
+                ?? task.blocks.find((b) => b.status === 'planned')
+                ?? task.blocks[task.blocks.length - 1];
+            if (rep) {
+                path.setAttribute('data-tip', blockLabel(rep));
+                path.addEventListener('click', (event) => {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    this.selectBlock(rep.id === this.selectedId ? null : rep.id);
+                });
+                path.addEventListener('dblclick', (event) => {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    this.editRepresentative(rep);
+                });
+            }
+            svg.appendChild(path);
+            pathByTask.set(task.key, path);
+            const els: HTMLElement[] = [];
+            for (const b of task.blocks) {
+                const el = blockEl(b.id);
+                if (!el) continue;
+                el.addClass('ft-layered');
+                el.setCssProps({
+                    '--ft-col-left': `${BASE_L}px`,
+                    '--ft-col-right': 'auto',
+                    '--ft-col-width': `${baseWidth}px`,
+                    '--ft-text-color': task.solid ? contrastTextColor(task.color) : 'var(--text-normal)',
+                });
+                els.push(el);
+            }
+            blocksByTask.set(task.key, els);
+        }
+
+        // ---- Whole-card anchor highlight ----
+        const applyAnchor = (key: string | null): void => {
+            this.hoveredTaskKey = key;
+            for (const [k, path] of pathByTask) {
+                path.classList.toggle('is-anchor', key !== null && k === key);
+                path.classList.toggle('is-dim', key !== null && k !== key);
+                const t = tasks.find((x) => x.key === k);
+                if (t) path.style.setProperty('--ft-anchor-color', t.color);
+            }
+            for (const [k, els] of blocksByTask) {
+                for (const el of els) {
+                    el.classList.toggle('is-anchor', key !== null && k === key);
+                    el.classList.toggle('is-dim', key !== null && k !== key);
+                }
+            }
+        };
+        for (const [key, path] of pathByTask) {
+            path.addEventListener('mouseenter', () => applyAnchor(key));
+            path.addEventListener('mouseleave', () => applyAnchor(null));
+        }
+        for (const [key, els] of blocksByTask) {
+            for (const el of els) {
+                el.addEventListener('mouseenter', () => applyAnchor(key));
+                el.addEventListener('mouseleave', () => applyAnchor(null));
+            }
+        }
+        if (this.hoveredTaskKey && pathByTask.has(this.hoveredTaskKey)) {
+            applyAnchor(this.hoveredTaskKey);
+        }
+    }
+
+    private editRepresentative(block: TowerBlock): void {
+        if (block.status === 'planned') {
+            new AddBlockModal(this.app, this.plugin, { mode: 'edit-planned', targetId: block.id }).open();
+        } else {
+            new AddBlockModal(this.app, this.plugin, { mode: 'edit-done', targetId: block.id }).open();
         }
     }
 
@@ -1422,9 +1684,10 @@ export class FakeTimeView extends ItemView {
         }
 
         for (const block of this.plugin.state.tower) {
+            if (this.isIgnoredShortBlock(block, settings)) continue;
             this.renderTowerBlock(tower, block, schedule, summary, settings);
         }
-        this.renderChainOverlays(tower, schedule, settings);
+        this.renderChainGroups(tower, schedule, settings);
         const flag = tower.createDiv({ cls: 'ft-flag' });
         this.live.flag = flag;
 
@@ -1687,7 +1950,6 @@ export class FakeTimeView extends ItemView {
         if (isOpenEnded) el.addClass('is-open-ended');
         if (isParallelHandling) el.addClass('is-parallel-handling');
         if (isParallelDone) el.addClass('is-parallel-segment');
-        if (block.parentChainId) el.addClass('is-comb-tooth');
         if (isPending) el.addClass('is-pending-classify');
         if (isDaily) el.addClass('is-daily');
         setAccessibleName(
@@ -1701,6 +1963,15 @@ export class FakeTimeView extends ItemView {
         if (this.selectedId === block.id) el.addClass('is-selected');
         this.applyBlockSize(el, contentHeight, isBreak, showPlannedTime || isOpenEnded || isPending);
         el.setCssStyles({ top: `${Math.round(top)}px` });
+        let finalHeight = parseFloat(el.style.height || '0');
+        if (!block.openEnded && timing) {
+            const exactHeight = Math.max(1, Math.round(this.timeToY(timing.start)) - Math.round(this.timeToY(timing.end)));
+            el.setCssStyles({ height: `${exactHeight}px` });
+            finalHeight = exactHeight;
+        }
+        // Very short / narrow bars never show text (title, meta, actions).
+        el.toggleClass('is-slab', finalHeight < 22);
+        el.toggleClass('is-tiny', finalHeight >= 22 && finalHeight < 32);
         el.setCssProps({ '--ft-block-color': color });
 
         const priorDone = Math.max(0, block.doneSec ?? 0);
@@ -1708,43 +1979,13 @@ export class FakeTimeView extends ItemView {
         if (hasShadow) el.addClass('has-shadow');
 
         if (status === 'planned') el.draggable = true;
-        if (status === 'done') {
-            if (isPending) {
-                el.setCssStyles({
-                    borderColor: URGENT_COLOR,
-                    backgroundColor: hexToRgba(URGENT_COLOR, 0.18),
-                    borderLeft: `4px dashed ${URGENT_COLOR}`,
-                });
-            } else if (isBreak) {
-                el.addClass('ft-done-break');
-            } else if (isDaily) {
-                el.setCssStyles({ backgroundColor: DAILY_COLOR, color: contrastTextColor(DAILY_COLOR) });
-            } else {
-                const doneColor = settings.doneColorMode === 'quadrant' ? color : (summary.mixedColor ?? '#9aa0a6');
-                el.setCssStyles({ backgroundColor: doneColor, color: contrastTextColor(doneColor) });
-            }
-        } else if (status === 'planned') {
-            el.setCssStyles({
-                borderColor: color,
-                backgroundColor: hexToRgba(color, 0.22),
-                borderLeft: `4px solid ${color}`,
-            });
-        } else if (status === 'current') {
-            el.setCssStyles({
-                borderColor: color,
-                backgroundColor: hexToRgba(color, 0.16),
-                borderLeft: `4px solid ${color}`,
-            });
+        if (isBreak) {
+            el.setCssProps({ '--ft-block-color': BREAK_COLOR });
         }
+        if (isPending) el.setCssProps({ '--ft-block-color': URGENT_COLOR });
+        el.setCssProps({ '--ft-axis-bg': 'transparent' });
 
         let progressEl: HTMLElement | undefined;
-        if (status === 'current' && !isOpenEnded) {
-            progressEl = el.createDiv({ cls: 'ft-block-progress' });
-            progressEl.setCssStyles({
-                backgroundColor: hexToRgba(color, 0.45),
-                height: `${Math.round((schedule.current?.progress ?? 0) * 100)}%`,
-            });
-        }
 
         const row = el.createDiv({ cls: 'ft-block-row' });
         const titleWrap = row.createDiv({ cls: 'ft-block-title-wrap' });
@@ -1793,13 +2034,7 @@ export class FakeTimeView extends ItemView {
                 }));
             }
         }
-        if (hasShadow) {
-            const shade = el.createDiv({ cls: 'ft-block-shadow' });
-            shade.setCssStyles({
-                height: `${Math.round(doneShadowRatio(priorDone, block.plannedSec) * 100)}%`,
-                backgroundColor: hexToRgba(color, 0.55),
-            });
-        }
+
 
         if (status === 'current') {
             this.live.currentBlockEl = el;
@@ -1843,6 +2078,25 @@ export class FakeTimeView extends ItemView {
                 event.stopPropagation();
                 if (isBreak) new EditBreakModal(this.app, this.plugin, block.id).open();
                 else new AddBlockModal(this.app, this.plugin, { mode: 'edit-done', targetId: block.id }).open();
+            });
+            el.addEventListener('contextmenu', (event) => {
+                event.preventDefault();
+                event.stopPropagation();
+                const menu = new Menu();
+                menu.addItem((item) => {
+                    item.setTitle(tt('Edit'));
+                    item.setIcon('pencil');
+                    item.onClick(() => {
+                        if (isBreak) new EditBreakModal(this.app, this.plugin, block.id).open();
+                        else new AddBlockModal(this.app, this.plugin, { mode: 'edit-done', targetId: block.id }).open();
+                    });
+                });
+                menu.addItem((item) => {
+                    item.setTitle(tt('Delete'));
+                    item.setIcon('trash-2');
+                    item.onClick(() => { void this.plugin.deleteDoneBlock(block.id); });
+                });
+                menu.showAtMouseEvent(event);
             });
         }
 
@@ -1985,7 +2239,7 @@ export class FakeTimeView extends ItemView {
             this.live.flag.setText(schedule.finishAt ? `⚑ ${finishText}` : finishText);
             this.live.flag.toggleClass('has-finish', schedule.finishAt !== null);
             this.live.flag.toggleClass('is-empty-flag', schedule.finishAt === null);
-            const flagTop = schedule.finishAt ? this.timeToY(schedule.finishAt) : this.timeToY(now) + 28;
+            const flagTop = schedule.finishAt ? this.timeToY(schedule.finishAt) : 4;
             this.live.flag.setCssStyles({ top: `${Math.round(flagTop)}px` });
         }
 
@@ -2001,7 +2255,7 @@ export class FakeTimeView extends ItemView {
 
         this.renderCurrentBlockState(schedule);
         this.updateParallelStripLive();
-        if (this.towerEl) this.renderChainOverlays(this.towerEl, schedule, settings);
+        if (this.towerEl) this.renderChainGroups(this.towerEl, schedule, settings);
 
         if (this.live.prevNav) this.live.prevNav.disabled = !this.hasPlannedInDirection('prev');
         if (this.live.nextNav) this.live.nextNav.disabled = !this.hasPlannedInDirection('next');
@@ -2017,6 +2271,10 @@ export class FakeTimeView extends ItemView {
                 if (block.status === 'current') {
                     const contentHeight = Math.max(0, ((timing.end - timing.start) / 60000) * this.pxPerMin());
                     this.applyBlockSize(refs.blockEl, contentHeight, block.kind !== 'focus', block.openEnded === true);
+                    if (!block.openEnded) {
+                        const exactHeight = Math.max(1, Math.round(this.timeToY(timing.start)) - Math.round(this.timeToY(timing.end)));
+                        refs.blockEl.setCssStyles({ height: `${exactHeight}px` });
+                    }
                 }
             }
             if (block.status === 'planned' && refs.timeEl && timing) {

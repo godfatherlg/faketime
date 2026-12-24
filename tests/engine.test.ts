@@ -566,7 +566,7 @@ describe('time safety: sleep, restart and midnight', () => {
         expect(current ? currentElapsed(current, wake + 120 * 1000) : 0).toBe(120);
     });
 
-    it('banks pre-close work at real timestamps on reload and resumes remaining time at now', () => {
+    it('keeps the same current block and banks pre-close work on reload', () => {
         const settings = createDefaultSettings();
         const state = createEmptyState(at(9));
         const task = addPoolBlock(state, { title: '报告', minutes: 25, quadrant: 'q2', noteLink: 'Projects/Report.md' });
@@ -575,21 +575,22 @@ describe('time safety: sleep, restart and midnight', () => {
         const saved = JSON.parse(JSON.stringify({ version: 1, settings, state })) as Record<string, unknown>;
         const loaded = normalizePluginData(saved, at(12)).state;
         expect(resumeCurrentAfterLoad(loaded, at(12))).toBe(true);
-        const done = loaded.tower.filter((block) => block.status === 'done');
-        expect(done).toHaveLength(1);
-        expect(done[0].startedAt).toBe(at(9));
-        expect(done[0].endedAt).toBe(at(9, 20));
-        expect(done[0].actualSec).toBe(1200);
-        expect(done[0].noteLink).toBe('Projects/Report.md');
+        expect(loaded.tower.filter((block) => block.status === 'done')).toHaveLength(0);
         const current = loaded.tower.find((block) => block.status === 'current');
+        expect(current?.id).toBe(task.id);
         expect(current?.runningSince).toBe(at(12));
-        expect(current?.plannedSec).toBe(5 * 60);
-        // Finishing at 12:05 records 12:00–12:05, not a compressed false range.
+        expect(current?.plannedSec).toBe(25 * 60);
+        expect(current?.elapsedSec).toBe(1200);
+        expect(current?.noteLink).toBe('Projects/Report.md');
+        // Elapsed time continues from the inherited 20 minutes instead of resetting.
+        expect(current ? currentElapsed(current, at(12, 5)) : 0).toBe(1500);
         completeCurrent(loaded, at(12, 5));
         const allDone = loaded.tower.filter((block) => block.status === 'done');
-        expect(allDone[1].startedAt).toBe(at(12));
-        expect(allDone[1].endedAt).toBe(at(12, 5));
-        expect(summarizeDoneBlocks(loaded.tower, settings).focusSec).toBe(25 * 60);
+        expect(allDone).toHaveLength(1);
+        expect(allDone[0].id).toBe(task.id);
+        expect(allDone[0].actualSec).toBe(1500);
+        expect(allDone[0].noteLink).toBe('Projects/Report.md');
+        expect(summarizeDoneBlocks(loaded.tower, settings).focusSec).toBe(1500);
     });
 
     it('never wipes the board when the system clock moves backward', () => {
@@ -1461,11 +1462,12 @@ describe('five-band weights, daily color exclusion and same-source sync', () => 
         expect(weightToQuadrant(0.61)).toBe('q2');
         expect(weightToQuadrant(0.6)).toBe('q3');
         expect(weightToQuadrant(0.41)).toBe('q3');
-        expect(weightToQuadrant(0.4)).toBeNull();
-        expect(weightToQuadrant(0.21)).toBeNull();
+        expect(weightToQuadrant(0.4)).toBe('q4');
+        expect(weightToQuadrant(0.21)).toBe('q4');
         expect(weightToQuadrant(0.2)).toBe('q4');
         expect(weightToQuadrant(0)).toBe('q4');
-        expect(isTaskWeight(0.25)).toBe(false);
+        expect(isTaskWeight(0.25)).toBe(true);
+        expect(isTaskWeight(1.5)).toBe(false);
         expect(isTaskWeight(0.99)).toBe(true);
 
         const state = createEmptyState(at(9));
@@ -1480,7 +1482,7 @@ describe('five-band weights, daily color exclusion and same-source sync', () => 
         const moved = addPoolBlock(state, { title: '移动', minutes: 10, quadrant: 'q2', weight: 0.7 });
         expect(updatePoolBlock(state, moved.id, { weight: 0.95 })?.quadrant).toBe('q1');
         expect(updatePoolBlock(state, moved.id, { weight: 0.05 })?.quadrant).toBe('q4');
-        expect(updatePoolBlock(state, moved.id, { weight: 0.3 })?.weight).toBe(0.05);
+        expect(updatePoolBlock(state, moved.id, { weight: 0.3 })?.weight).toBe(0.3);
     });
 
     it('keeps Daily and unrecorded time out of mixedColor while keeping score and standard unchanged', () => {

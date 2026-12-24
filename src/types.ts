@@ -146,6 +146,8 @@ export interface ParallelWatch {
     eligible?: boolean;
     /** Reminder interval captured for resets. */
     intervalMs: number;
+    /** Stable parallel lane offset (0 = innermost), fixed until this watch completes. */
+    lane?: number;
 }
 
 export interface FtState {
@@ -202,6 +204,8 @@ export interface Settings {
     timelineWindow: 'active' | 'full';
     /** Show estimated start–end clock times on not-yet-done reserved tower blocks (off by default). */
     showPlannedTimes: boolean;
+    /** Completed segments shorter than this many minutes are ignored on the tower (0 = keep all). */
+    minRecordMin: number;
     /** Folder for exported tower Markdown notes (empty = vault root). */
     journalFolder: string;
     /** Write the day's tower note automatically before midnight rollover. */

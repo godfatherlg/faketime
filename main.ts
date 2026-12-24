@@ -29,6 +29,7 @@ import {
     planExtraBlock as enginePlanExtraBlock,
     reorderPresetInQuadrant as engineReorderPresetInQuadrant,
     removePoolBlock as engineRemovePoolBlock,
+    deleteDoneBlock as engineDeleteDoneBlock,
     removePlannedBlock as engineRemovePlannedBlock,
     removePreset as engineRemovePreset,
     resumeCurrentAfterLoad,
@@ -1298,6 +1299,36 @@ export default class FakeTimePlugin extends Plugin {
             }
             this.state.tower = towerBefore.map((block) => ({ ...block }));
             this.state.pool = poolBefore.map((block) => ({ ...block }));
+            engineCompactPresetSeries(this.state);
+            await this.commit();
+        });
+    }
+
+    async deleteDoneBlock(id: string): Promise<void> {
+        const indexInTower = this.state.tower.findIndex((block) => block.id === id && block.status === 'done');
+        if (indexInTower < 0) return;
+        const removed = this.state.tower[indexInTower];
+        const dayKey = this.state.dayKey;
+        const result = engineDeleteDoneBlock(this.state, id);
+        if (!result) return;
+        await this.commit();
+        this.showUndoNotice(ttf('Deleted "{title}"', { title: removed.title }), async () => {
+            if (this.state.dayKey !== dayKey) {
+                new Notice(tt('Undo is no longer available after midnight'));
+                return;
+            }
+            if (this.state.tower.some((block) => block.id === result.id)) return;
+            const firstDone = this.state.tower.findIndex((block) => block.status === 'done');
+            const copy: TowerBlock = { ...result };
+            if (firstDone >= 0) {
+                const doneItems = this.state.tower.filter((b) => b.status === 'done');
+                const insertAt = doneItems.findIndex((b) => (b.startedAt ?? 0) > (copy.startedAt ?? 0));
+                const anchor = insertAt >= 0 ? doneItems[insertAt] : undefined;
+                if (anchor) this.state.tower.splice(this.state.tower.indexOf(anchor), 0, copy);
+                else this.state.tower.splice(firstDone + doneItems.length, 0, copy);
+            } else {
+                this.state.tower.unshift(copy);
+            }
             engineCompactPresetSeries(this.state);
             await this.commit();
         });

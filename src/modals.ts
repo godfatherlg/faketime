@@ -190,7 +190,7 @@ export class AddBlockModal extends Modal {
 
         new Setting(contentEl)
             .setName(tt('Weight (0–1)'))
-            .setDesc(tt('Weight determines the quadrant: Q1 0.81–1.00, Q2 0.61–0.80, Q3 0.41–0.60, Daily reserved 0.21–0.40, Q4 0.00–0.20.'))
+            .setDesc(tt('Weight 0–1 determines the quadrant: Q1 0.81–1.00, Q2 0.61–0.80, Q3 0.41–0.60, Q4 0.00–0.40.'))
             .addText((text) => {
                 text.inputEl.type = 'number';
                 text.inputEl.min = '0';
@@ -199,20 +199,19 @@ export class AddBlockModal extends Modal {
                 text.setValue(String(this.weight));
                 text.inputEl.addClass('faketime-weight-input');
                 this.weightInput = text.inputEl;
-                if (this.options.mode === 'edit-done' && this.doneDaily) text.inputEl.setAttribute('disabled', 'true');
+
                 text.onChange((value) => {
                     this.weight = Number(value);
                     const q = weightToQuadrant(this.weight);
-                    if (q && !this.doneDaily) {
+                    if (q) {
                         this.quadrant = q;
+                        this.doneDaily = false;
                         if (this.quadrantSelectEl) this.quadrantSelectEl.value = q;
                     }
                 });
                 text.inputEl.addEventListener('keydown', onEnter);
             });
-        if (this.weightInput && this.options.mode === 'edit-done' && this.doneDaily) {
-            this.weightInput.setAttribute('disabled', 'true');
-        }
+
 
         if (this.options.mode === 'add') {
             new Setting(contentEl)
@@ -266,6 +265,16 @@ export class AddBlockModal extends Modal {
                     .setCta()
                     .onClick(() => { void this.submit(false, false); });
             });
+            if (this.options.mode === 'edit-done' && this.options.targetId && !this.doneDaily) {
+                const doneId = this.options.targetId;
+                buttonRow.addButton((button) => button
+                    .setButtonText(tt('Delete'))
+                    .setDestructive()
+                    .onClick(() => {
+                        void this.plugin.deleteDoneBlock(doneId);
+                        this.close();
+                    }));
+            }
         }
 
         this.focusTimer = window.setTimeout(() => {
@@ -313,7 +322,7 @@ export class AddBlockModal extends Modal {
         const usesDaily = isDoneEdit && this.doneDaily;
         const weight = Math.round(this.weight * 100) / 100;
         if (!usesDaily && !isTaskWeight(this.weight)) {
-            this.errorEl.setText(tt('Weight must be 0.00–0.20, 0.41–0.60, 0.61–0.80 or 0.81–1.00 (0.21–0.40 is reserved for Daily)'));
+            this.errorEl.setText(tt('Weight must be between 0 and 1'));
             this.weightInput?.focus();
             return;
         }
@@ -857,7 +866,7 @@ export class PresetTempTimeModal extends Modal {
             : this.plugin.settings.scores[preset.quadrant] ?? 0.5;
         this.weightSetting = new Setting(contentEl)
             .setName(tt('Weight (0–1)'))
-            .setDesc(ttf('Weight determines the quadrant: currently {quadrant}. Allowed: Q1 0.81–1.00, Q2 0.61–0.80, Q3 0.41–0.60, Daily reserved 0.21–0.40, Q4 0.00–0.20.', {
+            .setDesc(ttf('Weight 0–1 determines the quadrant: currently {quadrant}. Q1 0.81–1.00, Q2 0.61–0.80, Q3 0.41–0.60, Q4 0.00–0.40.', {
                 quadrant: quadrantLabel(weightToQuadrant(initialWeight) ?? preset.quadrant),
             }))
             .addText((text) => {
@@ -870,7 +879,7 @@ export class PresetTempTimeModal extends Modal {
                 text.onChange((value) => {
                     const w = Number(value);
                     const q = weightToQuadrant(w);
-                    this.weightSetting?.setDesc(ttf('Weight determines the quadrant: currently {quadrant}. Allowed: Q1 0.81–1.00, Q2 0.61–0.80, Q3 0.41–0.60, Daily reserved 0.21–0.40, Q4 0.00–0.20.', {
+                    this.weightSetting?.setDesc(ttf('Weight 0–1 determines the quadrant: currently {quadrant}. Q1 0.81–1.00, Q2 0.61–0.80, Q3 0.41–0.60, Q4 0.00–0.40.', {
                         quadrant: q ? quadrantLabel(q) : tt('Daily reserved band (not allowed)'),
                     }));
                 });
@@ -892,7 +901,7 @@ export class PresetTempTimeModal extends Modal {
                 }
                 const rawWeight = Number(this.weightInput?.value ?? '');
                 if (!isTaskWeight(rawWeight)) {
-                    this.errorEl.setText(tt('Weight must be 0.00–0.20, 0.41–0.60, 0.61–0.80 or 0.81–1.00 (0.21–0.40 is reserved for Daily)'));
+                    this.errorEl.setText(tt('Weight must be between 0 and 1'));
                     this.weightInput?.focus();
                     return;
                 }
@@ -1259,7 +1268,7 @@ export class PresetModal extends Modal {
                 }
                 const rawWeight = Number(weightInput.value);
                 if (!isTaskWeight(rawWeight)) {
-                    this.errorEl?.setText(tt('Weight must be 0.00–0.20, 0.41–0.60, 0.61–0.80 or 0.81–1.00 (0.21–0.40 is reserved for Daily)'));
+                    this.errorEl?.setText(tt('Weight must be between 0 and 1'));
                     weightInput.value = String(preset.weight ?? this.plugin.settings.scores[preset.quadrant] ?? 0.5);
                     return;
                 }
@@ -1308,7 +1317,7 @@ export class PresetModal extends Modal {
         }
         const rawWeight = Number(this.newWeightEl.value);
         if (!isTaskWeight(rawWeight)) {
-            this.errorEl.setText(tt('Weight must be 0.00–0.20, 0.41–0.60, 0.61–0.80 or 0.81–1.00 (0.21–0.40 is reserved for Daily)'));
+            this.errorEl.setText(tt('Weight must be between 0 and 1'));
             return;
         }
         const weight = Math.round(rawWeight * 100) / 100;

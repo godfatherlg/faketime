@@ -119,6 +119,17 @@ function makeParallelWatch(
     return watch;
 }
 
+/** Pick the smallest lane not occupied by another still-unfinished parallel watch. */
+function nextParallelLane(state: FtState): number {
+    const used = new Set<number>();
+    for (const w of state.parallel ?? []) {
+        if (typeof w.lane === 'number') used.add(w.lane);
+    }
+    let lane = 0;
+    while (used.has(lane)) lane++;
+    return lane;
+}
+
 export function addPoolToParallelWatch(state: FtState, poolId: string, settings: Settings): ParallelWatch | null {
     const block = state.pool.find((item) => item.id === poolId);
     if (!block) return null;
@@ -131,6 +142,7 @@ export function addPoolToParallelWatch(state: FtState, poolId: string, settings:
         block.doneSec,
         settings,
     );
+    watch.lane = nextParallelLane(state);
     state.parallel = [...(state.parallel ?? []), watch];
     compactPresetSeries(state);
     return watch;
@@ -151,6 +163,7 @@ export function addPlannedToParallelWatch(state: FtState, plannedId: string, set
         Math.max(0, block.doneSec ?? 0),
         settings,
     );
+    watch.lane = nextParallelLane(state);
     state.parallel = [...(state.parallel ?? []), watch];
     compactPresetSeries(state);
     return watch;
@@ -339,7 +352,7 @@ function finishParallelHandlingInternal(
         startedAt: startMs,
         endedAt: startMs + elapsedSec * 1000,
         openEnded: undefined,
-        parallelWatchId: undefined,
+        parallelWatchId: watchId,
         parallel: true,
         doneSec: undefined,
         elapsedSec: undefined,
@@ -728,7 +741,7 @@ function pauseParts(
                 elapsedSec: undefined,
                 runningSince: undefined,
                 openEnded: undefined,
-                parallelWatchId: undefined,
+                parallelWatchId: current.parallelWatchId,
                 parallel: true,
             };
             return { doneBlock: finished, plannedRemainder: null };
@@ -856,7 +869,7 @@ export function planExtraBlock(
         status: 'planned',
         ...(isTaskWeight(current.weight) ? { weight: current.weight } : {}),
         sourceId,
-        chainId: uid('ch'),
+        chainId: current.chainId ?? uid('ch'),
         ...(current.noteLink ? { noteLink: current.noteLink } : {}),
     };
     planned.unshift(next);
@@ -1122,6 +1135,17 @@ export function removePlannedBlock(state: FtState, id: string): boolean {
     state.tower = joinTower(done, current, planned);
     compactPresetSeries(state);
     return true;
+}
+
+/** Delete a completed block as if no work had been recorded. */
+export function deleteDoneBlock(state: FtState, id: string): TowerBlock | null {
+    const { done, current, planned } = splitTower(state.tower);
+    const index = done.findIndex((block) => block.id === id);
+    if (index < 0) return null;
+    const removed = done.splice(index, 1)[0];
+    state.tower = joinTower(done, current, planned);
+    compactPresetSeries(state);
+    return removed;
 }
 
 export function updatePlannedBlock(
@@ -1520,52 +1544,19 @@ function makeSegmentDone(current: TowerBlock, segmentEndMs: number): TowerBlock 
 }
 
 /**
- * On startup resume a same-day run without folding pre-close work into a false
- * interval: bank the pre-close active span as a done segment ending at the last
- * heartbeat, then start a fresh segment at `now` for the remaining estimate.
+ * On startup keep the same current block and continue counting from the work
+ * already done before close/reload; time while the plugin was unloaded is not
+ * counted, and the current block is not split into done + new segments.
  */
 export function resumeCurrentAfterLoad(state: FtState, now: number): boolean {
-    const { done, current, planned } = splitTower(state.tower);
+    const current = state.tower.find((block) => block.status === 'current');
     const savedLastActive = state.lastActiveAt;
     state.lastActiveAt = now;
     if (!current) return false;
-    const segmentEnd = savedLastActive !== undefined
-        ? Math.min(now, savedLastActive)
-        : (current.runningSince ?? now);
-    if (current.openEnded && current.parallelWatchId) {
-        finishParallelHandlingInternal(state, segmentEnd, 'temporary');
-        state.lastActiveAt = now;
-        return true;
-    }
-    const doneBlock = makeSegmentDone(current, segmentEnd);
-    if (current.openEnded) {
-        if (doneBlock) done.push(doneBlock);
-        state.tower = joinTower(done, null, planned);
-        return true;
-    }
-    const workedSec = doneBlock?.actualSec ?? 0;
-    if (doneBlock) done.push(doneBlock);
-    const remainingSec = current.plannedSec - workedSec;
-    let nextCurrent: TowerBlock | null = null;
-    if (remainingSec > 0.5) {
-        nextCurrent = {
-            id: uid('c'),
-            title: current.title,
-            kind: current.kind,
-            ...(current.quadrant ? { quadrant: current.quadrant } : {}),
-            plannedSec: remainingSec,
-            doneSec: Math.max(0, current.doneSec ?? 0) + workedSec,
-            status: 'current',
-            elapsedSec: 0,
-            runningSince: now,
-            ...(current.weight !== undefined ? { weight: current.weight } : {}),
-            sourceId: current.sourceId ?? `task:${current.id}`,
-            chainId: current.chainId ?? uid('ch'),
-            ...(current.noteLink ? { noteLink: current.noteLink } : {}),
-            ...seriesProps(current),
-        };
-    }
-    state.tower = joinTower(done, nextCurrent, planned);
+    const segmentEnd = savedLastActive !== undefined ? Math.min(now, savedLastActive) : now;
+    const elapsedBefore = currentElapsedSec(current, segmentEnd);
+    current.elapsedSec = Math.max(0, elapsedBefore);
+    current.runningSince = now;
     return true;
 }
 

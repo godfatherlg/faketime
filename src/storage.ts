@@ -57,6 +57,7 @@ export function createDefaultSettings(): Settings {
         doneColorMode: 'blend',
         timelineWindow: 'active',
         showPlannedTimes: false,
+        minRecordMin: 5,
         journalFolder: 'faketime',
         journalAutoSave: false,
         lastSeenVersion: '',
@@ -213,6 +214,7 @@ export function normalizeSettings(raw: unknown): Settings {
         doneColorMode: raw.doneColorMode === 'quadrant' ? 'quadrant' : 'blend',
         timelineWindow: raw.timelineWindow === 'full' ? 'full' : 'active',
         showPlannedTimes: raw.showPlannedTimes === true,
+        minRecordMin: Math.round(clampNumber(raw.minRecordMin, defaults.minRecordMin, 0, 60)),
         journalFolder: typeof raw.journalFolder === 'string' ? raw.journalFolder.trim().replace(/^\/+|\/+$/g, '').slice(0, 200) : defaults.journalFolder,
         journalAutoSave: raw.journalAutoSave === true,
         lastSeenVersion: typeof raw.lastSeenVersion === 'string' ? raw.lastSeenVersion : '',
@@ -335,6 +337,7 @@ function normalizeParallelWatch(
         intervalMs,
     };
     if (typeof raw.eligible === 'boolean') watch.eligible = raw.eligible;
+    if (typeof raw.lane === 'number' && Number.isFinite(raw.lane)) watch.lane = Math.max(0, Math.min(8, Math.round(raw.lane)));
     if (isTaskWeight(raw.weight) && quadrant === weightToQuadrant(raw.weight)) watch.weight = Math.round(raw.weight * 100) / 100;
     if (typeof raw.sourceId === 'string' && raw.sourceId.trim()) watch.sourceId = raw.sourceId.trim().slice(0, 120);
     const noteLink = cleanNoteLink(raw.noteLink);

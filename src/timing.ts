@@ -45,8 +45,7 @@ function roundWeight(value: number): number {
 export function isTaskWeight(value: unknown): value is number {
     if (typeof value !== 'number' || !Number.isFinite(value)) return false;
     const w = roundWeight(value);
-    if (w < 0 || w > 1) return false;
-    return !(w >= 0.21 && w <= 0.4);
+    return w >= 0 && w <= 1;
 }
 
 export function weightToQuadrant(value: number): Quadrant | null {
@@ -65,7 +64,9 @@ export function defaultWeightFor(settings: Settings, quadrant: Quadrant): number
 }
 
 export function effectiveBlockWeight(block: Pick<TowerBlock, 'weight' | 'quadrant'>, settings: Settings): number {
-    if (isTaskWeight(block.weight) && weightToQuadrant(block.weight) === block.quadrant) return roundWeight(block.weight);
+    // Always honour an explicit weight, even if it falls outside the block's
+    // quadrant band — users can freely correct a mistyped weight later.
+    if (isTaskWeight(block.weight)) return roundWeight(block.weight);
     const quadrant = block.quadrant ?? 'q1';
     return defaultWeightFor(settings, quadrant);
 }
