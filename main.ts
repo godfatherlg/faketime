@@ -29,6 +29,7 @@ import {
     planExtraBlock as enginePlanExtraBlock,
     reorderPresetInQuadrant as engineReorderPresetInQuadrant,
     removePoolBlock as engineRemovePoolBlock,
+    backfillDoneBlock as engineBackfillDoneBlock,
     deleteDoneBlock as engineDeleteDoneBlock,
     removePlannedBlock as engineRemovePlannedBlock,
     removePreset as engineRemovePreset,
@@ -86,6 +87,7 @@ export default class FakeTimePlugin extends Plugin {
     private openingStats = false;
     private breakStartInFlight = false;
     private overtimePromptOpen = false;
+    private pendingStartAfterOvertime: { kind: 'pool' | 'tower'; id: string } | null = null;
     private sidebarSyncToken = 0;
     private sidebarOpenBySetting = false;
     private sidebarLayoutTimer: number | null = null;
@@ -822,6 +824,18 @@ export default class FakeTimePlugin extends Plugin {
         await this.commit();
     }
 
+    async instantiatePresetToPool(
+        preset: { id?: string; title: string; minutes: number; quadrant: Quadrant; weight?: number },
+        minutesOverride?: number,
+    ): Promise<string> {
+        const minutes = typeof minutesOverride === 'number' && Number.isFinite(minutesOverride)
+            ? Math.min(1440, Math.max(1, Math.round(minutesOverride)))
+            : preset.minutes;
+        const block = engineAddPresetInstanceToPool(this.state, { ...preset, minutes }, preset.quadrant);
+        await this.commit();
+        return block.id;
+    }
+
     async movePresetInQuadrant(id: string, beforeId: string | null): Promise<void> {
         if (engineReorderPresetInQuadrant(this.settings, id, beforeId)) {
             this.settings = normalizeSettings(this.settings);
@@ -899,7 +913,22 @@ export default class FakeTimePlugin extends Plugin {
         return true;
     }
 
+    /** Confirm the recorded minutes of an overtime current block before a start action interrupts it. */
+    private confirmOvertimeBeforeStart(kind: 'pool' | 'tower', id: string): boolean {
+        const now = Date.now();
+        const current = this.state.tower.find((block) => block.status === 'current');
+        if (current && !current.openEnded && overtimeDurationInfo(current, now)) {
+            if (this.openOvertimePrompt('pause', current.id, now, false)) {
+                this.pendingStartAfterOvertime = { kind, id };
+                return true;
+            }
+            return false;
+        }
+        return false;
+    }
+
     async startPoolBlock(id: string): Promise<void> {
+        if (this.confirmOvertimeBeforeStart('pool', id)) return;
         await this.settleInactiveBeforeAction(Date.now());
         const running = this.state.tower.find((block) => block.status === 'current');
         if (engineStartPoolBlock(this.state, id, Date.now())) {
@@ -911,6 +940,7 @@ export default class FakeTimePlugin extends Plugin {
     }
 
     async startTowerBlock(id: string): Promise<void> {
+        if (this.confirmOvertimeBeforeStart('tower', id)) return;
         await this.settleInactiveBeforeAction(Date.now());
         const running = this.state.tower.find((block) => block.status === 'current');
         if (engineStartTowerBlock(this.state, id, Date.now())) {
@@ -950,6 +980,7 @@ export default class FakeTimePlugin extends Plugin {
 
     clearOvertimePrompt(): void {
         this.overtimePromptOpen = false;
+        this.pendingStartAfterOvertime = null;
     }
 
     private openOvertimePrompt(
@@ -1010,10 +1041,18 @@ export default class FakeTimePlugin extends Plugin {
             const wasBreak = current.kind !== 'focus';
             const result = enginePauseCurrent(this.state, endAt, recordedSec);
             if (!result.hadCurrent) return { ok: false, reason: 'stale' };
-            if (result.plannedRemainder) new Notice(tt('Paused; the remainder is first on the tower'));
-            else if (wasBreak) new Notice(tt('Break ended'));
-            else new Notice(tt('Current block saved'));
+            const pending = this.pendingStartAfterOvertime;
+            this.pendingStartAfterOvertime = null;
+            if (!pending) {
+                if (result.plannedRemainder) new Notice(tt('Paused; the remainder is first on the tower'));
+                else if (wasBreak) new Notice(tt('Break ended'));
+                else new Notice(tt('Current block saved'));
+            }
             await this.commit();
+            if (pending) {
+                if (pending.kind === 'pool') await this.startPoolBlock(pending.id);
+                else await this.startTowerBlock(pending.id);
+            }
             return { ok: true };
         }
         const done = engineCompleteCurrent(this.state, endAt, recordedSec);
@@ -1302,6 +1341,17 @@ export default class FakeTimePlugin extends Plugin {
             engineCompactPresetSeries(this.state);
             await this.commit();
         });
+    }
+
+    async backfillDoneBlock(poolId: string, startMs: number, endMs: number): Promise<void> {
+        const done = engineBackfillDoneBlock(this.state, poolId, startMs, endMs);
+        if (done) {
+            await this.commit();
+            new Notice(ttf('Recorded "{title}" as {minutes} min', {
+                title: done.title,
+                minutes: Math.max(1, Math.round((done.endedAt! - done.startedAt!) / 60000)),
+            }));
+        }
     }
 
     async deleteDoneBlock(id: string): Promise<void> {

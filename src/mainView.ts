@@ -178,6 +178,7 @@ export class FakeTimeView extends ItemView {
     private towerEl: HTMLElement | null = null;
     private scrollEl: HTMLElement | null = null;
     private insertLineEl: HTMLElement | null = null;
+    private gapPreviewEl: HTMLElement | null = null;
     private suppressScroll = false;
     private userScrolled = false;
     private lastManualScrollAt = 0;
@@ -212,8 +213,25 @@ export class FakeTimeView extends ItemView {
 
     async onOpen(): Promise<void> {
         this.bindStaticTooltips();
+        this.bindSpaceToggle();
         this.render();
         this.tickHandle = this.registerInterval(this.win().setInterval(() => this.updateLive(), 1000));
+    }
+
+    /** Space toggles pause/resume only while this view (main or sidebar) is active. */
+    private bindSpaceToggle(): void {
+        this.registerDomEvent(activeDocument, 'keydown', (event: KeyboardEvent) => {
+            if (event.code !== 'Space' && event.key !== ' ') return;
+            if (event.repeat || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+            const target = event.target;
+            if (target instanceof Element && target.closest('input, textarea, select, [contenteditable="true"], button, a, [role="button"]')) return;
+            if (activeDocument.querySelector('.modal:not(.is-hidden)')) return;
+            const activeView = this.app.workspace.getActiveViewOfType(FakeTimeView);
+            const focusedHere = this.contentEl.contains(activeDocument.activeElement);
+            if (activeView !== this && !focusedHere) return;
+            event.preventDefault();
+            void this.plugin.toggleFocus();
+        });
     }
 
     async onClose(): Promise<void> {
@@ -677,7 +695,9 @@ export class FakeTimeView extends ItemView {
         const leftOuter = 44;
         const BASE_L = leftOuter + CH;
         const totalWidth = tower.clientWidth || 600;
-        const rightEdge = totalWidth - 6;
+        // Symmetric gutters: left pole starts at `leftOuter` (44px), right pole
+        // ends at `totalWidth - leftOuter`, so the colored band is centered.
+        const rightEdge = totalWidth - leftOuter;
         const BASE_R = Math.max(BASE_L + 80, rightEdge - laneCount * CH);
         const baseWidth = BASE_R - BASE_L;
         const nowMs = this.timelineNowMs;
@@ -1301,13 +1321,13 @@ export class FakeTimeView extends ItemView {
     private presetTipFor(preset: PresetBlock, quadrant: Quadrant): string {
         const override = this.presetOverrides.get(preset.id);
         if (override) {
-            return ttf('Temporary {minutes} min for the next add (default {default} min; restores after one use or 5 minutes unused). Left-click adds to {quadrant}, right-click sends to the tower.', {
+            return ttf('Temporary {minutes} min for the next add (default {default} min; restores after one use or 5 minutes unused). Left-click adds to {quadrant}, right-click opens add-to-tower options.', {
                 minutes: override.minutes,
                 default: preset.minutes,
                 quadrant: quadrantLabel(quadrant),
             });
         }
-        return ttf('Click to add a numbered block to {quadrant} today (auto-numbers, compacts on delete); right-click to send directly to the tower; double-click for temporary minutes; drag to another quadrant or the tower', {
+        return ttf('Click to add a numbered block to {quadrant} today (auto-numbers, compacts on delete); right-click opens add-to-tower options (reserve / parallel / start now); double-click for temporary minutes; drag to another quadrant or the tower', {
             quadrant: quadrantLabel(quadrant),
         });
     }
@@ -1384,6 +1404,49 @@ export class FakeTimeView extends ItemView {
         await this.plugin.addPresetToTower(preset, position, minutes);
     }
 
+    /** Right-click menu that separates "reserve / parallel / start immediately" explicitly. */
+    private openAddToTowerMenu(
+        event: MouseEvent,
+        quadrant: Quadrant,
+        getPoolId: () => Promise<string | null>,
+    ): void {
+        const state = this.plugin.state;
+        const hasCurrent = state.tower.some((block) => block.status === 'current');
+        const parallelEligible = canAddParallelWatch(state, quadrant);
+        const menu = new Menu();
+
+        menu.addItem((item) => {
+            item.setTitle(tt('Add to reserved time'));
+            item.setIcon('calendar-clock');
+            item.onClick(() => { void getPoolId().then((id) => { if (id) void this.plugin.schedulePoolBlock(id); }); });
+        });
+
+        if (parallelEligible) {
+            menu.addItem((item) => {
+                item.setTitle(tt('Add as parallel and start'));
+                item.setIcon('git-branch');
+                item.onClick(() => {
+                    void getPoolId().then(async (id) => {
+                        if (!id) return;
+                        const before = new Set((this.plugin.state.parallel ?? []).map((w) => w.id));
+                        const ok = await this.plugin.addPoolToParallel(id);
+                        if (!ok) return;
+                        const watch = (this.plugin.state.parallel ?? []).find((w) => !before.has(w.id));
+                        if (watch) await this.plugin.startParallelHandling(watch.id);
+                    });
+                });
+            });
+        }
+
+        menu.addItem((item) => {
+            item.setTitle(hasCurrent ? tt('Start now (interrupt current)') : tt('Add and start now'));
+            item.setIcon('play');
+            item.onClick(() => { void getPoolId().then((id) => { if (id) void this.plugin.startPoolBlock(id); }); });
+        });
+
+        menu.showAtMouseEvent(event);
+    }
+
     private renderShelfPreset(
         shelf: HTMLElement,
         preset: PresetBlock,
@@ -1430,10 +1493,14 @@ export class FakeTimeView extends ItemView {
             this.openPresetTempModal(preset);
         });
         mini.addEventListener('contextmenu', (event) => {
+            if ((event.target as HTMLElement | null)?.closest('button:not(.ft-shelf-preset)')) return;
             event.preventDefault();
             event.stopPropagation();
             cancelPendingClick();
-            void this.addPresetToTowerWithOverride(preset);
+            this.openAddToTowerMenu(event, quadrant, async () => {
+                const minutes = this.consumePresetOverride(preset);
+                return this.plugin.instantiatePresetToPool(preset, minutes);
+            });
         });
         mini.addEventListener('dragstart', (event) => {
             cancelPendingClick();
@@ -1551,7 +1618,7 @@ export class FakeTimeView extends ItemView {
             if ((event.target as HTMLElement | null)?.closest('button')) return;
             event.preventDefault();
             event.stopPropagation();
-            void this.plugin.schedulePoolBlock(block.id);
+            this.openAddToTowerMenu(event, block.quadrant, async () => block.id);
         });
         card.addEventListener('dragstart', (event) => {
             this.dragState = { kind: 'pool', id: block.id };
@@ -1698,34 +1765,73 @@ export class FakeTimeView extends ItemView {
 
         const insertLine = tower.createDiv({ cls: 'ft-insert-line' });
         this.insertLineEl = insertLine;
+        const gapPreview = tower.createDiv({ cls: 'ft-gap-preview' });
+        this.gapPreviewEl = gapPreview;
+
+        const backfillDuration = (drag: DragState): number => {
+            if (drag.kind === 'pool') {
+                const card = this.plugin.state.pool.find((b) => b.id === drag.id);
+                return (card?.remainingSec ?? 0) * 1000;
+            }
+            if (drag.kind === 'preset') {
+                const preset = this.plugin.settings.presets.find((p) => p.id === drag.id);
+                return (preset?.minutes ?? 0) * 60000;
+            }
+            return 0;
+        };
+        const isGapDroppable = (drag: DragState): boolean =>
+            drag.kind === 'pool' || drag.kind === 'preset';
 
         tower.addEventListener('dragover', (event) => {
             if (!this.dragState) return;
             event.preventDefault();
             if (event.dataTransfer) event.dataTransfer.dropEffect = 'move';
             tower.addClass('is-drop-target');
-            const info = this.dropInfo(event, schedule);
-            const draggingId = this.dragState.kind === 'planned' ? this.dragState.id : null;
-            if (draggingId && draggingId === info.targetId) {
+            const drag = this.dragState;
+            const dur = backfillDuration(drag);
+            const gap = isGapDroppable(drag) && dur > 0
+                ? this.gapBackfill(event, schedule, dur)
+                : null;
+            if (gap) {
                 insertLine.removeClass('is-visible');
+                gapPreview.setCssStyles({ top: `${gap.top}px`, height: `${gap.height}px` });
+                gapPreview.addClass('is-visible');
             } else {
-                insertLine.setCssStyles({ top: `${Math.round(info.lineY)}px` });
-                insertLine.addClass('is-visible');
+                gapPreview.removeClass('is-visible');
+                const info = this.dropInfo(event, schedule);
+                const draggingId = drag.kind === 'planned' ? drag.id : null;
+                if (draggingId && draggingId === info.targetId) {
+                    insertLine.removeClass('is-visible');
+                } else {
+                    insertLine.setCssStyles({ top: `${Math.round(info.lineY)}px` });
+                    insertLine.addClass('is-visible');
+                }
             }
         });
         tower.addEventListener('dragleave', (event) => {
             if (event.target === tower) {
                 tower.removeClass('is-drop-target');
                 insertLine.removeClass('is-visible');
+                gapPreview.removeClass('is-visible');
             }
         });
         tower.addEventListener('drop', (event) => {
             const drag = this.dragState;
             tower.removeClass('is-drop-target');
             insertLine.removeClass('is-visible');
+            gapPreview.removeClass('is-visible');
             if (!drag) return;
             event.preventDefault();
             event.stopPropagation();
+            const dur = backfillDuration(drag);
+            if (isGapDroppable(drag) && dur > 0) {
+                const gap = this.gapBackfill(event, schedule, dur);
+                if (gap) {
+                    this.clearDragState();
+                    void this.applyBackfill(drag, gap.start, gap.end);
+                    return;
+                }
+            }
             this.handleTowerDrop(event, drag, schedule);
         });
 
@@ -1752,7 +1858,7 @@ export class FakeTimeView extends ItemView {
         if (standard > 0) track.createDiv({ cls: 'ft-meter-target' });
         meter.createDiv({ cls: 'ft-meter-value', text: summary.score.toFixed(1) });
 
-        const dropPlanned = column.createDiv({ cls: 'ft-drop-planned', text: tt('Drag a block here to reserve it, then press start') });
+        const dropPlanned = column.createDiv({ cls: 'ft-drop-planned', text: tt('Drag a card onto a blank gap to record it, or here to reserve it') });
         dropPlanned.addEventListener('dragover', (event) => {
             if (!this.dragState) return;
             event.preventDefault();
@@ -1846,6 +1952,55 @@ export class FakeTimeView extends ItemView {
         return false;
     }
 
+    /**
+     * Resolve the blank (unrecorded) time window at a drop point on the tower.
+     * Returns null when the drop is not inside a usable blank gap (e.g. over an
+     * existing block, or the gap is too small to hold any record).
+     */
+    private gapBackfill(
+        event: DragEvent,
+        schedule: Schedule,
+        durationMs: number,
+    ): { start: number; end: number; top: number; height: number } | null {
+        const tower = this.towerEl;
+        const towerRect = tower?.getBoundingClientRect();
+        if (!tower || !towerRect) return null;
+        const localY = event.clientY - towerRect.top;
+        const dropMs = this.timelineTopMs - ((localY - TIMELINE_PAD_TOP) / this.pxPerMin()) * 60000;
+
+        // Merge all occupied intervals on the tower.
+        const occupied = Object.values(schedule.timings)
+            .map((t) => ({ s: Math.min(t.start, t.end), e: Math.max(t.start, t.end) }))
+            .sort((a, b) => a.s - b.s);
+        const merged: Array<{ s: number; e: number }> = [];
+        for (const iv of occupied) {
+            const last = merged[merged.length - 1];
+            if (last && iv.s <= last.e + 1000) last.e = Math.max(last.e, iv.e);
+            else merged.push({ ...iv });
+        }
+        // Find the gap containing dropMs.
+        let gapStart = -Infinity;
+        let gapEnd = Infinity;
+        for (const iv of merged) {
+            if (iv.e <= dropMs) gapStart = Math.max(gapStart, iv.e);
+            if (iv.s >= dropMs) { gapEnd = Math.min(gapEnd, iv.s); break; }
+        }
+        if (!Number.isFinite(gapStart) || !Number.isFinite(gapEnd)) return null;
+        const gapMs = gapEnd - gapStart;
+        const minMs = 60000; // require at least 1 minute of blank space
+        if (gapMs < minMs) return null;
+
+        // Place the card's duration at the drop point, clamped inside the gap.
+        const dur = Math.min(Math.max(minMs, durationMs), gapMs);
+        let start = Math.round((dropMs - dur / 2) / 60000) * 60000;
+        start = Math.max(gapStart, Math.min(start, gapEnd - dur));
+        const end = start + dur;
+        // Snap to whole minutes inside the gap to keep boundaries clean.
+        const top = Math.round(this.timeToY(end));
+        const bottom = Math.round(this.timeToY(start));
+        return { start, end, top, height: Math.max(1, bottom - top) };
+    }
+
     private dropInfo(
         event: DragEvent,
         schedule: Schedule,
@@ -1869,6 +2024,19 @@ export class FakeTimeView extends ItemView {
             : rect.bottom - towerRect.top + 2;
         const position = upperHalf ? timing.index + 1 : timing.index;
         return { targetId, position, upperHalf, lineY };
+    }
+
+    /** Backfill a pool card or preset instance into a blank gap as a done block. */
+    private async applyBackfill(drag: DragState, startMs: number, endMs: number): Promise<void> {
+        if (drag.kind === 'pool') {
+            await this.plugin.backfillDoneBlock(drag.id, startMs, endMs);
+        } else if (drag.kind === 'preset') {
+            const preset = this.plugin.settings.presets.find((p) => p.id === drag.id);
+            if (!preset) return;
+            const override = this.consumePresetOverride(preset);
+            const id = await this.plugin.instantiatePresetToPool(preset, override);
+            await this.plugin.backfillDoneBlock(id, startMs, endMs);
+        }
     }
 
     private handleTowerDrop(event: DragEvent, drag: DragState, schedule: Schedule): void {
@@ -2057,9 +2225,6 @@ export class FakeTimeView extends ItemView {
 
         if (status === 'current' && !isOpenEnded) {
             const actions = el.createDiv({ cls: 'ft-block-actions ft-current-actions' });
-            this.iconButton(actions, 'ft-block-pause', 'pause',
-                isBreak ? tt('End break now (remaining break time is not kept)') : tt('Pause (remainder stays first on the tower)'),
-                () => { void this.plugin.pauseCurrent(); });
             this.iconButton(actions, 'ft-block-complete', 'check', tt('Complete'), () => { void this.plugin.completeCurrent(); });
             this.iconButton(actions, 'ft-block-plus5', 'plus', tt('Add 5 minutes to the running block'), () => {
                 void this.plugin.extendCurrent(5 * 60);
@@ -2855,6 +3020,7 @@ export class FakeTimeView extends ItemView {
         this.poolDrop = null;
         this.contentEl.removeClass('is-dragging-active');
         this.insertLineEl?.removeClass('is-visible');
+        this.gapPreviewEl?.removeClass('is-visible');
         for (const el of Array.from(this.contentEl.querySelectorAll<HTMLElement>('.is-drop-target, .is-drop-before, .is-drop-after'))) {
             el.removeClass('is-drop-target');
             el.removeClass('is-drop-before');

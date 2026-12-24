@@ -1,8 +1,8 @@
 /** English What's New entries for the current release. */
 export const WHATS_NEW_EN: string[] = [
-    'Main tower rebuilt as aligned building blocks: every block shares the same left/right edges, one task = one color with a continuous same-color spine, solid below the "now" line and semi-transparent above it (splitting precisely at the line for a current block that crosses it).',
-    'Normal tasks grow from a left pole to the right, parallel tasks mirror from a right pole to the left, and independent tasks sit between the two poles; teeth meet the opposite pole flush with no ragged steps, and a completed parallel task drops its right pole so every right edge aligns.',
-    'No rounded corners, grid or heavy decorations; hovering anywhere highlights the whole task card while the tooltip still shows only the segment under the cursor.',
-    'Parallel tasks get a stable lane until they complete, keeping their multi-session segments in one continuous card; completed blocks can be deleted (with undo); any weight 0–1 is editable; tiny segments hide text and can be ignored via Settings (default 5 min).',
-    'Reloading keeps the same current block and continues its elapsed time; "No reserved time yet" moves below the urgent bar. Plugin id and name remain "faketime".',
+    'Main tower rebuilt as continuous task shapes: each task is one seamless outline (channel + all timed segments), done = solid, unfinished = pre-blended opaque tint so colours cover instead of mixing.',
+    'Undisturbed tasks stay narrow; interrupted tasks grow a channel (normal left, parallel right, extra parallels step further out) and unfinished parallels extend a light channel upward to "now". Hover highlights the whole task and dims the rest.',
+    'Right-click a card or preset for explicit options: reserve / add as parallel and start / start now (interrupt current). Drag a card onto a blank gap to backfill it as a done block without typing exact times.',
+    'Pause button moved to the shared controls; Space toggles pause/resume when the tower is active. Starting another card while overtime now asks how many minutes to record first.',
+    'Completed blocks can be deleted (with undo); any weight 0–1 is editable; very short bars hide text and can be ignored via Settings (default 5 min). Plugin id and name remain "faketime".',
 ];

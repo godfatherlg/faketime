@@ -1137,6 +1137,47 @@ export function removePlannedBlock(state: FtState, id: string): boolean {
     return true;
 }
 
+/**
+ * Backfill an unrecorded time gap as a completed block, using a pool card's
+ * identity and the given [startMs, endMs] window. Used when dropping a card
+ * onto a blank region of the tower to record work after the fact.
+ */
+export function backfillDoneBlock(
+    state: FtState,
+    poolId: string,
+    startMs: number,
+    endMs: number,
+): TowerBlock | null {
+    const poolIndex = state.pool.findIndex((block) => block.id === poolId);
+    if (poolIndex < 0) return null;
+    const [poolBlock] = state.pool.splice(poolIndex, 1);
+    const start = Math.min(startMs, endMs);
+    const end = Math.max(startMs, endMs);
+    const done: TowerBlock = {
+        id: poolBlock.id,
+        title: poolBlock.title,
+        kind: 'focus',
+        quadrant: poolBlock.quadrant,
+        plannedSec: Math.max(1, poolBlock.remainingSec),
+        doneSec: poolBlock.doneSec,
+        status: 'done',
+        actualSec: Math.max(0, (end - start) / 1000),
+        startedAt: start,
+        endedAt: end,
+        ...(poolBlock.weight !== undefined ? { weight: poolBlock.weight } : {}),
+        sourceId: poolBlock.sourceId ?? `task:${poolBlock.id}`,
+        chainId: poolBlock.chainId ?? uid('ch'),
+        ...(poolBlock.noteLink ? { noteLink: poolBlock.noteLink } : {}),
+        ...seriesProps(poolBlock),
+    };
+    const { done: existingDone, current, planned } = splitTower(state.tower);
+    existingDone.push(done);
+    existingDone.sort((a, b) => (a.startedAt ?? 0) - (b.startedAt ?? 0));
+    state.tower = joinTower(existingDone, current, planned);
+    compactPresetSeries(state);
+    return done;
+}
+
 /** Delete a completed block as if no work had been recorded. */
 export function deleteDoneBlock(state: FtState, id: string): TowerBlock | null {
     const { done, current, planned } = splitTower(state.tower);
