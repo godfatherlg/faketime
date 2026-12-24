@@ -2056,3 +2056,174 @@
         transition: none;
     }
 }
+
+/* 0.3.4 interactions: urgent placeholders, temp presets, quick-fill modal buttons */
+.ft-current-progress.is-hidden { display: none; }
+.ft-shelf-preset.is-temp-time {
+    outline: 1px dashed var(--interactive-accent);
+    outline-offset: 1px;
+}
+.ft-shelf-preset.is-drop-before { box-shadow: inset 0 3px 0 0 var(--interactive-accent); }
+.ft-shelf-preset.is-drop-after { box-shadow: inset 0 -3px 0 0 var(--interactive-accent); }
+.ft-preset-shelf.is-drop-target { background: var(--background-modifier-hover); border-radius: 6px; }
+.faketime-modal-quick { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; margin: -4px 0 8px; }
+.faketime-modal-quick .ft-quick-fill { font-size: 0.8em; padding: 2px 8px; }
+.ft-current-card.is-urgent-placeholder { border-color: #b45309; }
+.ft-block.is-pending-classify { cursor: pointer; }
+
+/* 0.3.4 parallel watch + completed-block confirm */
+.ft-parallel-strip { display:flex; align-items:flex-start; gap:8px; margin:6px 0 4px; padding:6px 8px; border-radius:8px; background:var(--background-secondary); border:1px solid var(--background-modifier-border); }
+.ft-parallel-label { font-size:.72em; font-weight:600; color:var(--text-muted); white-space:nowrap; padding-top:3px; }
+.ft-parallel-chips { display:flex; flex-wrap:wrap; gap:6px; flex:1; min-width:0; }
+.ft-watch-chip { display:flex; align-items:center; gap:6px; padding:4px 6px; border-radius:7px; border:1px solid var(--background-modifier-border); border-left:3px solid var(--ft-qcolor,var(--interactive-accent)); background:var(--background-primary); max-width:100%; }
+.ft-watch-chip.is-waiting { opacity:.72; border-left-color:var(--text-faint); }
+.ft-watch-chip.is-handling { border-color:var(--interactive-accent); background:var(--background-modifier-hover); }
+.ft-watch-chip.is-due { border-color:var(--ft-alert,#e5484d); background:rgba(229,72,77,.14); opacity:1; animation:ftWatchFlash .8s ease-out 2, ftWatchSoft 2.4s ease-in-out 1.6s infinite; }
+.ft-watch-chip.is-due.is-waiting { animation:none; opacity:.85; }
+.ft-watch-main { display:flex; flex-direction:column; min-width:0; line-height:1.25; }
+.ft-watch-title { font-size:.78em; font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:170px; }
+.ft-watch-meta { font-size:.68em; color:var(--text-muted); white-space:nowrap; }
+.ft-watch-chip.is-due .ft-watch-meta { color:var(--ft-alert,#e5484d); font-weight:600; }
+.ft-watch-actions { display:flex; align-items:center; gap:2px; margin-left:2px; }
+.ft-watch-go { background:var(--interactive-accent); color:var(--text-on-accent); border:none; font-size:.7em; padding:3px 7px; }
+.ft-watch-go:hover { background:var(--interactive-accent-hover); }
+.ft-watch-go:disabled { opacity:.45; cursor:not-allowed; background:var(--background-modifier-border); color:var(--text-muted); }
+.ft-watch-chip.is-due .ft-watch-go:not(:disabled) { background:var(--ft-alert,#e5484d); color:#fff; animation:ftWatchGoPulse 1.1s ease-in-out infinite; }
+.ft-watch-chip.is-due.is-waiting .ft-watch-go { animation:none; }
+.ft-watch-chip .ft-icon-btn { padding:2px; }
+@keyframes ftWatchFlash { 0% { box-shadow:0 0 0 0 rgba(229,72,77,.85); } 100% { box-shadow:0 0 0 9px rgba(229,72,77,0); } }
+@keyframes ftWatchSoft { 0%,100% { box-shadow:0 0 0 0 rgba(229,72,77,0); } 50% { box-shadow:0 0 0 3px rgba(229,72,77,.28); } }
+@keyframes ftWatchGoPulse { 0%,100% { filter:brightness(1); } 50% { filter:brightness(1.18); } }
+@media (prefers-reduced-motion: reduce) {
+    .ft-watch-chip.is-due, .ft-watch-chip.is-due .ft-watch-go:not(:disabled) { animation:none !important; }
+}
+.ft-current-card.is-parallel-handling { border-color:var(--interactive-accent); }
+.ft-block-parallel-tag { font-size:.62em; padding:1px 4px; border-radius:4px; background:rgba(255,255,255,.3); margin-left:4px; }
+.faketime-confirm-box { margin-top:10px; padding:10px 12px; border:1px solid var(--text-warning,#d97706); border-radius:8px; background:rgba(217,119,6,.12); }
+.faketime-confirm-box.is-hidden { display:none; }
+.faketime-confirm-text { font-size:.9em; font-weight:600; margin-bottom:8px; }
+.faketime-confirm-actions { display:flex; justify-content:flex-end; gap:8px; }
+.ft-btn-confirm-done { background:var(--text-warning,#d97706); color:#fff; }
+
+/* 0.3.4 weights, completed hatch, pause waterway and comb teeth */
+.ft-block { z-index: 1; }
+.ft-block.ft-done::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    border-radius: inherit;
+    opacity: .72;
+    background-image:
+        repeating-linear-gradient(45deg, rgba(255,255,255,.28) 0 2px, transparent 2px 7px),
+        repeating-linear-gradient(-45deg, rgba(0,0,0,.14) 0 2px, transparent 2px 9px);
+}
+.ft-block.ft-done > :not(.faketime-sr-only) { position: relative; z-index: 1; }
+.ft-block.ft-done > .faketime-sr-only { position: absolute !important; width: 1px !important; height: 1px !important; overflow: hidden !important; clip: rect(0, 0, 0, 0) !important; pointer-events: none !important; }
+.ft-block.is-comb-tooth { left: 64px; }
+.ft-chain-rail {
+    position: absolute;
+    left: 34px;
+    width: 5px;
+    border-radius: 3px;
+    opacity: .78;
+    z-index: 0;
+    pointer-events: none;
+}
+.ft-chain-branch {
+    position: absolute;
+    left: 34px;
+    width: 33px;
+    border-radius: 3px;
+    opacity: .42;
+    z-index: 0;
+    pointer-events: none;
+}
+.faketime-preset-new-weight,
+.faketime-preset-weight {
+    width: 58px;
+}
+
+/* 0.3.4 batch: prominent reserved clock time, emergency bar near tower, preset full modal */
+.ft-block.has-planned-time .ft-block-time {
+    display: inline-flex;
+    align-items: center;
+    font-size: 1.38em;
+    font-weight: 800;
+    line-height: 1.15;
+    letter-spacing: 0.02em;
+    padding: 1px 6px;
+    border-radius: 5px;
+    background: rgba(255, 255, 255, 0.38);
+    border: 1px solid rgba(0, 0, 0, 0.16);
+    color: inherit;
+}
+.ft-block.has-planned-time .ft-block-duration {
+    font-size: 0.82em;
+    opacity: 0.72;
+}
+.ft-block.has-planned-time.is-compact .ft-block-badge,
+.ft-block.has-planned-time.is-tiny .ft-block-badge {
+    display: flex !important;
+    align-items: center;
+    font-size: 0.72em;
+}
+.ft-block.has-planned-time.is-compact .ft-block-time,
+.ft-block.has-planned-time.is-tiny .ft-block-time {
+    display: inline-flex !important;
+    font-size: 1.5em;
+    padding: 0 5px;
+}
+.ft-block.has-planned-time.is-tiny .ft-block-duration {
+    display: none;
+}
+.ft-emergency-bar {
+    flex-shrink: 0;
+    margin: 0 0 6px;
+}
+.ft-tower-urgent {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    padding: 6px 10px;
+    font-size: 0.82em;
+    font-weight: 600;
+    border: 1px dashed var(--text-warning, #d97706);
+    background: rgba(217, 119, 6, 0.10);
+    color: var(--text-normal);
+    border-radius: 7px;
+}
+.ft-tower-urgent:hover {
+    background: rgba(217, 119, 6, 0.2);
+}
+.faketime-modal-section-title {
+    margin: 14px 0 4px;
+    padding-top: 10px;
+    border-top: 1px solid var(--background-modifier-border);
+    font-size: 0.95em;
+}
+
+/* 0.3.4: symmetric tower axis: left 44px ruler/waterway gutter matches right 44px (block gap 6 + 38px meter) */
+.ft-tower-head {
+    justify-content: center;
+    gap: 12px;
+}
+.ft-tower-body {
+    gap: 0;
+}
+.ft-tower-scroll {
+    padding: 0 0 8px 0;
+}
+.ft-meter {
+    width: 38px;
+    padding-left: 0;
+    padding-right: 0;
+}
+.ft-meter-label {
+    font-size: 0.56em;
+}
+.ft-tower-scroll {
+    scrollbar-gutter: stable both-edges;
+}

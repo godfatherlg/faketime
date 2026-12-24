@@ -10,6 +10,8 @@ export interface PresetBlock {
     minutes: number;
     /** The quadrant this reusable block belongs to. */
     quadrant: Quadrant;
+    /** Optional custom task weight (0–1); also determines the quadrant. */
+    weight?: number;
 }
 
 /** An unscheduled block waiting in one of the four quadrants. */
@@ -21,6 +23,12 @@ export interface PoolBlock {
     remainingSec: number;
     /** Actual time already spent on this task in earlier paused segments. */
     doneSec: number;
+    /** Optional custom task weight (0–1); also determines the quadrant. */
+    weight?: number;
+    /** Shared origin id: preset-derived cards and split continuations keep the same sourceId. */
+    sourceId?: string;
+    /** Task chain identity kept across pause/resume. */
+    chainId?: string;
     /** Optional vault note link opened by the task's link button. */
     noteLink?: string;
     /** Base name of the preset-numbered series this block belongs to (today only). */
@@ -35,6 +43,8 @@ export interface CarryOverItem {
     quadrant: Quadrant;
     remainingSec: number;
     doneSec: number;
+    weight?: number;
+    sourceId?: string;
     noteLink?: string;
     presetSeries?: string;
     seriesOrder?: number;
@@ -70,6 +80,24 @@ export interface TowerBlock {
     elapsedSec?: number;
     /** Current block: epoch ms when the running clock last started. */
     runningSince?: number;
+    /** Open-ended urgent placeholder: no planned target, stopwatch counts up. */
+    openEnded?: boolean;
+    /** Done urgent placeholder waiting for the user to fill title + category. */
+    pendingClassify?: boolean;
+    /** Done block classified into the fifth "daily" bucket (not a quadrant task). */
+    daily?: boolean;
+    /** Current parallel handling segment linked to a ParallelWatch. */
+    parallelWatchId?: string;
+    /** Done segment recorded from parallel handling of a watched task. */
+    parallel?: boolean;
+    /** Optional custom task weight (0–1); also determines the quadrant. */
+    weight?: number;
+    /** Shared origin id for preset-derived cards and split continuations. */
+    sourceId?: string;
+    /** Task chain identity kept across pause/resume. */
+    chainId?: string;
+    /** Main-task chain this parallel tooth belongs to. */
+    parentChainId?: string;
     /** Optional vault note link carried through pool/planned/current/done. */
     noteLink?: string;
     /** Base name of the preset-numbered series this block belongs to (today only). */
@@ -90,11 +118,43 @@ export interface DayRecord {
     detailPruned?: boolean;
 }
 
+export type ParallelQuadrant = 'q2' | 'q3';
+
+/** A Q2/Q3 task hung beside an eligible Q1/Q3 main task for periodic handling. */
+export interface ParallelWatch {
+    id: string;
+    title: string;
+    quadrant: ParallelQuadrant;
+    noteLink?: string;
+    /** Optional custom weight inherited from the watched task. */
+    weight?: number;
+    /** Shared origin id inherited from the watched task. */
+    sourceId?: string;
+    /** Estimated task seconds still left. */
+    remainingSec: number;
+    /** Seconds already handled (including earlier done parts). */
+    handledSec: number;
+    /** Number of parallel handling segments recorded. */
+    handledCount: number;
+    /** Active eligible ms until the next reminder while not due. */
+    remainingMs: number;
+    /** True once a reminder is waiting to be handled. */
+    due: boolean;
+    /** Active eligible ms until the next repeat sound/flash while due. */
+    pulseRemainingMs: number;
+    /** Last tick eligibility snapshot (for pause/resume reminders). */
+    eligible?: boolean;
+    /** Reminder interval captured for resets. */
+    intervalMs: number;
+}
+
 export interface FtState {
     dayKey: string;
     tower: TowerBlock[];
     pool: PoolBlock[];
     history: DayRecord[];
+    /** Q2/Q3 tasks attached as periodic parallel watch items. */
+    parallel: ParallelWatch[];
     /** Last heartbeat timestamp used to avoid counting sleep/downtime. */
     lastActiveAt?: number;
     /** Offer to bring yesterday's unfinished tasks back (board still resets at midnight). */
@@ -126,6 +186,14 @@ export interface Settings {
     timelineScale: 'compact' | 'standard' | 'roomy';
     /** Insert a short break automatically when a focus block completes. */
     autoBreakAfterComplete: boolean;
+    /** Automatically start the first reserved block after an explicit completion. */
+    autoStartNext: boolean;
+    /** Minutes between parallel-watch reminders while a Q1/Q3 main task is active. */
+    parallelIntervalMin: number;
+    /** Play the reminder sound for parallel-watch due/pulse reminders. */
+    parallelReminderSound: boolean;
+    /** Score weight of the fifth "daily" bucket (automatic residual of 24h). */
+    dailyScore: number;
     /** Keep a time-tower view in the right sidebar. */
     sidebarView: boolean;
     /** Color of finished tower bricks: daily blend or per-quadrant. */

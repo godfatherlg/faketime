@@ -1,12 +1,30 @@
-# 0.3.3
+# 0.3.4
 
-- **Replaced the confusing overtime "Pause, do later" with concrete "Plan more time…"**:
-  - Clicking the overtime option on a focus block now opens a dialog `Plan more time for "{title}"` with an empty minutes field (no assumed default duration) and a short explanation.
-  - After you enter the minutes and confirm, the current segment ends at the moment you clicked (elapsed time is locked as a done segment with real timestamps), and a new block for the **same task** (same title, quadrant and linked note) with exactly your entered minutes is added at the **top of the reserved queue** (first planned block, ready to start next). It does not auto-start and does not guess the duration.
-  - Cancel closes the dialog and keeps the current timer running untouched. If the running task changed or the day rolled over while the dialog was open, nothing is mutated and an explanation is shown.
-  - Removed the old `deferCurrent` / "put continuation at the end of queue with default new-block estimate" behavior, its code path, strings, tests and docs. Overtime breaks only show Complete current and Give 5 more min.
-  - Added `planExtraBlock` engine logic (validates 1–1440 minutes, only running focus blocks, keeps the same block title stable rather than re-numbering preset series) with unit tests covering overtime completion, queue-front insertion, existing reservations order, validation, break rejection and preset-instance title stability.
-- **Fixed marketplace lint warning `obsidianmd/prefer-create-el`**:
-  - `src/a11y.ts` now creates its visually hidden screen-reader label span with Obsidian's `el.createSpan({ cls, text })` helper instead of `document.createElement`.
-  - Screen-reader `aria-labelledby` names remain intact and Obsidian's native dark tooltip still stays silent (single white custom tooltip preserved).
+- **Parallel watch (Q2/Q3 hung beside an eligible urgent main task)**:
+  - Q1 main can hang Q2 and Q3; Q3 main can hang Q2 only; Q2/Q4, breaks, idle and unclassified urgent placeholders cannot hang anything.
+  - Q2/Q3 pool cards and reserved blocks have a clock button to join parallel watch; watched tasks move into a chip strip under the current card. Each chip has its own reminder interval (default from Settings 10 min, editable 1–240 min per task by double-clicking the chip or clicking its clock button).
+  - While the main task is eligible, each chip counts down independently: on due it rings once (if enabled) + turns red with a flash/soft pulse; unhandled reminders repeat sound/flash every interval while staying red. Ineligible main tasks pause timers/animations and show Waiting for Q1 / Q1 or Q3; due chips stay red and resume when eligible again.
+  - `Handle now` pauses the main task (overtime ≥1 min asks recorded minutes first) and starts an open-ended parallel handling segment. `Done for now, go back` records a parallel done segment, keeps the watch and resets its countdown; `Finish completely, go back` removes the watch; both automatically resume the paused urgent remainder. No overlapping timers.
+  - Same-day reload preserves watches, per-task intervals and countdowns; midnight unfinished watches become carry-over items. Breaks/other actions safely settle a handling segment.
+- **Completed-block editing requires confirmation**:
+  - Double-click a completed focus block to edit title, actual minutes, category (including Daily), linked note and weight; double-click a completed break to edit actual minutes.
+  - Saving shows `This block is already completed. Are you sure you want to modify it?` with Cancel / Confirm changes; only Confirm changes applies and updates timestamps, score and blend. Pending urgent blocks still classify on first double-click; non-completed edits save directly.
+- **Five equal weight bands with per-card custom weights**:
+  - Ranges: Q1 0.81–1.00, Q2 0.61–0.80, Q3 0.41–0.60, Daily reserved 0.21–0.40, Q4 0.00–0.20; midpoint defaults 0.90 / 0.70 / 0.50 / 0.30 / 0.10 (standard target defaults to 8h × 0.7 + 16h × 0.3 = 624 points).
+  - Every task card/preset/reserved/done block can set its own weight in the double-click edit dialog; the weight automatically determines the quadrant (cards move) and scoring uses actual minutes × that block's weight. The reserved Daily band is rejected for task weights.
+  - Color intensity follows weight (higher = deeper, lower = lighter). Default palette updated so important tasks are warm (Q1 red, Q2 amber) and less-important tasks are cool (Q3 green, Q4 cool grey); Daily is neutral warm taupe. Old default palettes migrate automatically; custom colors are preserved.
+- **Daily stays out of the mixed color; score/standard unchanged**:
+  - The day's mixed color now blends only intentional completed Q1–Q4 tasks (weighted by minutes × weight); Daily, unrecorded gaps, breaks and pending blocks never dilute it. Daily blocks keep a fixed neutral color in the tower.
+  - Unrecorded time and blocks marked Daily both still count as the fifth Daily bucket at weight 0.30 for score and standard target only; recording Daily vs leaving a gap gives the same daily score. Completed blocks can be changed to Daily, and urgent placeholder classification still offers Daily; ordinary task creation does not offer a Daily weight.
+- **Same-source sync for today only**:
+  - Preset instances and `Plan more time…` continuations share a source id. Editing weight/quadrant from a card, the preset manager, or the new full preset dialog updates today's same-source cards/blocks together; renaming a preset updates today's preset-derived titles, and changing default minutes updates today's unstarted preset cards. Legacy preset cards without source ids are adopted via their preset series. Archived past days are never rewritten.
+- **Preset full settings dialog**:
+  - Double-click a preset to open its full dialog: the focused first field remains temporary minutes for the next add only (empty, default as placeholder; restores after use or 5 minutes), followed by preset default settings (name, default minutes, weight with live quadrant preview, Save preset settings).
+- **Visual and layout refinements**:
+  - Pool cards and preset shelves sort by effective weight descending.
+  - Completed blocks keep opaque fill with a diagonal crosshatch overlay; planned blocks remain translucent. Fixed a bug where completed blocks showed their title twice.
+  - Paused task chains draw a continuous left waterway rail across white Daily gaps; parallel handling segments are indented comb teeth attached to the main task's vertical rail.
+  - `Urgent placeholder` moved from the top header to an always-visible emergency bar directly above the main tower (right-click blank tower space and the command remain).
+  - Reserved blocks always show a prominent bold start–end clock range pill.
+  - Main tower axis is now centered and symmetric: 56px left gutter and 56px right gutter (including the 38px standard meter), so blocks, emergency bar and tower header share the same center line.
 - Plugin id and name remain `faketime`.

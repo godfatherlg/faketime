@@ -4,13 +4,15 @@ import {
     type CarryOverItem,
     type DayRecord,
     type FtState,
+    type ParallelQuadrant,
+    type ParallelWatch,
     type PoolBlock,
     type PresetBlock,
     type Quadrant,
     type Settings,
     type TowerBlock,
 } from './types';
-import { currentElapsedSec, dateKey, summarizeDoneBlocks, type DaySummary } from './timing';
+import { currentElapsedSec, dateKey, elapsedDaySec, isTaskWeight, summarizeDoneBlocks, summarizeRecordTotals, weightToQuadrant, type DaySummary } from './timing';
 
 let idCounter = 0;
 
@@ -20,7 +22,7 @@ export function uid(prefix = 'b'): string {
 }
 
 export function createEmptyState(now: number): FtState {
-    return { dayKey: dateKey(now), tower: [], pool: [], history: [], lastActiveAt: now };
+    return { dayKey: dateKey(now), tower: [], pool: [], history: [], parallel: [], lastActiveAt: now };
 }
 
 interface SplitTower {
@@ -43,6 +45,407 @@ function splitTower(tower: TowerBlock[]): SplitTower {
 
 function joinTower(done: TowerBlock[], current: TowerBlock | null, planned: TowerBlock[]): TowerBlock[] {
     return current ? [...done, current, ...planned] : [...done, ...planned];
+}
+
+// ------------------------------------------------------------ parallel watch
+
+export const PARALLEL_INTERVAL_MAX_MIN = 240;
+
+function parallelIntervalMs(settings: Settings): number {
+    const mins = Math.min(PARALLEL_INTERVAL_MAX_MIN, Math.max(1, Math.round(Number.isFinite(settings.parallelIntervalMin) ? settings.parallelIntervalMin : 10)));
+    return mins * 60000;
+}
+
+/** Which background quadrants may hang on the current main task. */
+export function parallelMainEligible(current: TowerBlock | null | undefined): ParallelQuadrant[] {
+    if (!current || current.status !== 'current' || current.kind !== 'focus' || current.openEnded || current.parallelWatchId) return [];
+    if (current.quadrant === 'q1') return ['q2', 'q3'];
+    if (current.quadrant === 'q3') return ['q2'];
+    return [];
+}
+
+export function canAddParallelWatch(state: FtState, quadrant: Quadrant): boolean {
+    if (quadrant !== 'q2' && quadrant !== 'q3') return false;
+    const current = state.tower.find((block) => block.status === 'current');
+    return parallelMainEligible(current).includes(quadrant);
+}
+
+export type ParallelWatchPhase = 'handling' | 'waiting' | 'due' | 'active';
+
+export interface ParallelWatchView {
+    phase: ParallelWatchPhase;
+    handling: boolean;
+    eligible: boolean;
+    canHandle: boolean;
+}
+
+export function parallelWatchView(state: FtState, watch: ParallelWatch): ParallelWatchView {
+    const current = state.tower.find((block) => block.status === 'current');
+    if (current?.parallelWatchId === watch.id) {
+        return { phase: 'handling', handling: true, eligible: false, canHandle: false };
+    }
+    const eligible = current ? parallelMainEligible(current).includes(watch.quadrant) : false;
+    if (!eligible) return { phase: 'waiting', handling: false, eligible: false, canHandle: false };
+    return {
+        phase: watch.due ? 'due' : 'active',
+        handling: false,
+        eligible: true,
+        canHandle: true,
+    };
+}
+
+function makeParallelWatch(
+    source: { title: string; quadrant: ParallelQuadrant; noteLink?: string; weight?: number; sourceId?: string },
+    remainingSec: number,
+    handledSec: number,
+    settings: Settings,
+): ParallelWatch {
+    const interval = parallelIntervalMs(settings);
+    const watch: ParallelWatch = {
+        id: uid('pw'),
+        title: source.title === 'Untitled' ? 'Untitled' : source.title,
+        quadrant: source.quadrant,
+        remainingSec: Math.max(0, remainingSec),
+        handledSec: Math.max(0, handledSec),
+        handledCount: 0,
+        ...(isTaskWeight((source as { weight?: number }).weight) ? { weight: Math.round((source as { weight?: number }).weight! * 100) / 100 } : {}),
+        ...((source as { sourceId?: string }).sourceId ? { sourceId: (source as { sourceId?: string }).sourceId } : {}),
+        remainingMs: interval,
+        due: false,
+        pulseRemainingMs: 0,
+        intervalMs: interval,
+    };
+    if (source.noteLink) watch.noteLink = source.noteLink;
+    return watch;
+}
+
+export function addPoolToParallelWatch(state: FtState, poolId: string, settings: Settings): ParallelWatch | null {
+    const block = state.pool.find((item) => item.id === poolId);
+    if (!block) return null;
+    if (block.quadrant !== 'q2' && block.quadrant !== 'q3') return null;
+    if (!canAddParallelWatch(state, block.quadrant)) return null;
+    state.pool = state.pool.filter((item) => item.id !== poolId);
+    const watch = makeParallelWatch(
+        { title: block.title, quadrant: block.quadrant, noteLink: block.noteLink, weight: block.weight, sourceId: block.sourceId ?? `task:${block.id}` },
+        block.remainingSec,
+        block.doneSec,
+        settings,
+    );
+    state.parallel = [...(state.parallel ?? []), watch];
+    compactPresetSeries(state);
+    return watch;
+}
+
+export function addPlannedToParallelWatch(state: FtState, plannedId: string, settings: Settings): ParallelWatch | null {
+    const { done, current, planned } = splitTower(state.tower);
+    const index = planned.findIndex((block) => block.id === plannedId);
+    if (index < 0) return null;
+    const block = planned[index];
+    if (block.kind !== 'focus' || (block.quadrant !== 'q2' && block.quadrant !== 'q3')) return null;
+    if (!canAddParallelWatch(state, block.quadrant)) return null;
+    planned.splice(index, 1);
+    state.tower = joinTower(done, current, planned);
+    const watch = makeParallelWatch(
+        { title: block.title, quadrant: block.quadrant, noteLink: block.noteLink, weight: block.weight, sourceId: block.sourceId },
+        block.plannedSec,
+        Math.max(0, block.doneSec ?? 0),
+        settings,
+    );
+    state.parallel = [...(state.parallel ?? []), watch];
+    compactPresetSeries(state);
+    return watch;
+}
+
+/** Link legacy preset-derived cards (identified by presetSeries) to their preset source. */
+export function adoptPresetSource(state: FtState, presetId: string, ...titles: (string | undefined)[]): void {
+    const sourceId = `preset:${presetId}`;
+    const names = new Set(titles.filter((title): title is string => typeof title === 'string' && title.trim().length > 0));
+    if (names.size === 0) return;
+    for (const block of state.pool) {
+        if (!block.sourceId && block.presetSeries && names.has(block.presetSeries)) block.sourceId = sourceId;
+    }
+    for (const block of state.tower) {
+        if (!block.sourceId && block.presetSeries && names.has(block.presetSeries)) block.sourceId = sourceId;
+    }
+}
+
+/** Sync today's preset-derived card titles and unstarted durations after preset settings change. */
+export function syncPresetSourceFields(
+    state: FtState,
+    sourceId: string,
+    oldTitle: string | undefined,
+    newTitle: string | undefined,
+    newMinutes?: number,
+): void {
+    const rename = Boolean(oldTitle && newTitle && oldTitle !== newTitle);
+    const price = typeof newMinutes === 'number' && Number.isFinite(newMinutes) && newMinutes >= 1;
+    if (!rename && !price) return;
+    const applyTitle = (item: { title: string; presetSeries?: string }): void => {
+        if (!rename || !oldTitle || !newTitle) return;
+        if (item.presetSeries !== oldTitle) return;
+        const suffix = item.title.startsWith(oldTitle) ? item.title.slice(oldTitle.length) : '';
+        item.presetSeries = newTitle;
+        item.title = `${newTitle}${suffix}`;
+    };
+    for (const block of state.pool) {
+        if (block.sourceId !== sourceId && block.presetSeries !== oldTitle) continue;
+        applyTitle(block);
+        if (price) {
+            block.remainingSec = Math.max(1, Math.round(newMinutes * 60));
+        }
+    }
+    for (const block of state.tower) {
+        if (block.kind !== 'focus') continue;
+        if (block.sourceId !== sourceId && block.presetSeries !== oldTitle) continue;
+        applyTitle(block);
+        if (price && block.status === 'planned') {
+            const done = Math.max(0, block.doneSec ?? 0);
+            block.plannedSec = Math.max(1, Math.round(newMinutes * 60) - done);
+        }
+    }
+}
+
+/** Apply one shared-source weight change to all of today's cards/blocks from the same source. */
+export function propagateSourceWeight(state: FtState, sourceId: string, weight: number): void {
+    if (!sourceId || !isTaskWeight(weight)) return;
+    const w = Math.round(weight * 100) / 100;
+    const q = weightToQuadrant(w);
+    if (!q) return;
+    for (const block of state.pool) {
+        if (block.sourceId === sourceId) {
+            block.weight = w;
+            block.quadrant = q;
+        }
+    }
+    for (const block of state.tower) {
+        if (block.kind !== 'focus') continue;
+        if (block.sourceId !== sourceId) continue;
+        if (block.daily || block.pendingClassify) continue;
+        block.weight = w;
+        block.quadrant = q;
+    }
+    const kept: ParallelWatch[] = [];
+    const moved: ParallelWatch[] = [];
+    for (const watch of state.parallel ?? []) {
+        if (watch.sourceId !== sourceId) {
+            kept.push(watch);
+        } else if (q === 'q2' || q === 'q3') {
+            watch.weight = w;
+            watch.quadrant = q;
+            kept.push(watch);
+        } else {
+            moved.push(watch);
+        }
+    }
+    state.parallel = kept;
+    for (const watch of moved) {
+        state.pool.push({
+            id: uid('p'),
+            title: watch.title,
+            quadrant: q,
+            remainingSec: Math.max(60, Math.round(watch.remainingSec > 0.5 ? watch.remainingSec : 60)),
+            doneSec: Math.max(0, watch.handledSec),
+            weight: w,
+            ...(watch.sourceId ? { sourceId: watch.sourceId } : {}),
+            ...(watch.noteLink ? { noteLink: watch.noteLink } : {}),
+        });
+    }
+}
+
+/** Change one watched task's reminder interval immediately (1–240 minutes). */
+export function updateParallelWatchInterval(state: FtState, watchId: string, minutes: number): ParallelWatch | null {
+    if (!Number.isFinite(minutes)) return null;
+    const watch = (state.parallel ?? []).find((item) => item.id === watchId);
+    if (!watch) return null;
+    const mins = Math.min(PARALLEL_INTERVAL_MAX_MIN, Math.max(1, Math.round(minutes)));
+    const intervalMs = mins * 60000;
+    const current = state.tower.find((block) => block.status === 'current');
+    const handling = current?.parallelWatchId === watch.id;
+    watch.intervalMs = intervalMs;
+    if (watch.due) {
+        watch.pulseRemainingMs = intervalMs;
+    } else if (!handling) {
+        watch.remainingMs = intervalMs;
+    }
+    return watch;
+}
+
+export function removeParallelWatchToPool(state: FtState, watchId: string): PoolBlock | null {
+    const watches = state.parallel ?? [];
+    const watch = watches.find((item) => item.id === watchId);
+    if (!watch) return null;
+    state.parallel = watches.filter((item) => item.id !== watchId);
+    const poolBlock: PoolBlock = {
+        id: uid('p'),
+        title: watch.title,
+        quadrant: watch.quadrant,
+        remainingSec: Math.max(60, Math.round(watch.remainingSec > 0.5 ? watch.remainingSec : 60)),
+        doneSec: Math.max(0, watch.handledSec),
+        ...(watch.weight !== undefined ? { weight: watch.weight } : {}),
+        ...(watch.sourceId ? { sourceId: watch.sourceId } : {}),
+        ...(watch.noteLink ? { noteLink: watch.noteLink } : {}),
+    };
+    state.pool.push(poolBlock);
+    compactPresetSeries(state);
+    return poolBlock;
+}
+
+/** Start the open-ended handling segment for a watched task; caller pauses any main current first. */
+export function startParallelHandling(state: FtState, watchId: string, now: number, parentChainId?: string): TowerBlock | null {
+    const watch = (state.parallel ?? []).find((item) => item.id === watchId);
+    if (!watch) return null;
+    const { done, current, planned } = splitTower(state.tower);
+    if (current) return null;
+    const started: TowerBlock = {
+        id: uid('p'),
+        title: watch.title,
+        kind: 'focus',
+        quadrant: watch.quadrant,
+        plannedSec: 0,
+        doneSec: 0,
+        status: 'current',
+        elapsedSec: 0,
+        runningSince: now,
+        openEnded: true,
+        parallelWatchId: watch.id,
+        ...(watch.weight !== undefined ? { weight: watch.weight } : {}),
+        sourceId: watch.sourceId ?? `task:${watch.id}`,
+        chainId: uid('ch'),
+        ...(parentChainId ? { parentChainId } : {}),
+        ...(watch.noteLink ? { noteLink: watch.noteLink } : {}),
+    };
+    state.tower = joinTower(done, started, planned);
+    state.lastActiveAt = now;
+    watch.eligible = false;
+    return started;
+}
+
+function finishParallelHandlingInternal(
+    state: FtState,
+    now: number,
+    mode: 'temporary' | 'final',
+    actualSecOverride?: number,
+): TowerBlock | null {
+    const { done, current, planned } = splitTower(state.tower);
+    if (!current || !current.openEnded || !current.parallelWatchId) return null;
+    const watchId = current.parallelWatchId;
+    const wallElapsed = Math.max(0, currentElapsedSec(current, now));
+    const elapsedSec = clampRecordedSec(wallElapsed, actualSecOverride);
+    const startMs = current.runningSince ?? (now - wallElapsed * 1000);
+    const ended: TowerBlock = {
+        ...current,
+        status: 'done',
+        actualSec: elapsedSec,
+        startedAt: startMs,
+        endedAt: startMs + elapsedSec * 1000,
+        openEnded: undefined,
+        parallelWatchId: undefined,
+        parallel: true,
+        doneSec: undefined,
+        elapsedSec: undefined,
+        runningSince: undefined,
+    };
+    done.push(ended);
+    state.tower = joinTower(done, null, planned);
+    state.lastActiveAt = now;
+    const watches = state.parallel ?? [];
+    const watch = watches.find((item) => item.id === watchId);
+    if (watch) {
+        watch.handledSec = Math.max(0, watch.handledSec) + elapsedSec;
+        watch.handledCount = Math.max(0, watch.handledCount) + 1;
+        watch.remainingSec = Math.max(0, watch.remainingSec - elapsedSec);
+        if (mode === 'final') {
+            state.parallel = watches.filter((item) => item.id !== watchId);
+        } else {
+            watch.due = false;
+            watch.pulseRemainingMs = 0;
+            watch.eligible = false;
+            watch.remainingMs = watch.intervalMs > 0 ? watch.intervalMs : 10 * 60000;
+        }
+    }
+    return ended;
+}
+
+export function finishParallelHandling(
+    state: FtState,
+    now: number,
+    mode: 'temporary' | 'final',
+    actualSecOverride?: number,
+): TowerBlock | null {
+    return finishParallelHandlingInternal(state, now, mode, actualSecOverride);
+}
+
+export interface ParallelTickResult {
+    dueEvents: ParallelWatch[];
+    pulseEvents: ParallelWatch[];
+}
+
+/**
+ * Advance parallel-watch reminders using active eligible time only. Runs while a
+ * Q1/Q3 main focus block is active; paused while waiting/handling/sleeping.
+ */
+export function tickParallelWatches(
+    state: FtState,
+    now: number,
+    lastTickAt: number,
+    settings: Settings,
+): ParallelTickResult {
+    const dueEvents: ParallelWatch[] = [];
+    const pulseEvents: ParallelWatch[] = [];
+    const watches = state.parallel ?? [];
+    if (watches.length === 0) return { dueEvents, pulseEvents };
+    let deltaMs = 0;
+    if (Number.isFinite(lastTickAt) && now > lastTickAt) {
+        const gap = now - lastTickAt;
+        if (gap <= 5000) deltaMs = gap;
+    }
+    const fallbackIntervalMs = parallelIntervalMs(settings);
+    const current = state.tower.find((block) => block.status === 'current');
+    const handlingId = current?.parallelWatchId ?? null;
+    const eligibleQuads = parallelMainEligible(current);
+    for (const watch of watches) {
+        const watchIntervalMs = watch.intervalMs > 0 && Number.isFinite(watch.intervalMs)
+            ? watch.intervalMs
+            : fallbackIntervalMs;
+        if (!(watch.intervalMs > 0) || !Number.isFinite(watch.intervalMs)) watch.intervalMs = watchIntervalMs;
+        if (handlingId === watch.id) {
+            watch.eligible = false;
+            continue;
+        }
+        if (!eligibleQuads.includes(watch.quadrant)) {
+            watch.eligible = false;
+            continue;
+        }
+        const wasEligible = watch.eligible === true;
+        watch.eligible = true;
+        if (!watch.due) {
+            if (!(watch.remainingMs > 0) || !Number.isFinite(watch.remainingMs)) {
+                watch.remainingMs = watchIntervalMs;
+            }
+            watch.remainingMs = Math.max(0, watch.remainingMs - deltaMs);
+            if (watch.remainingMs <= 0) {
+                watch.remainingMs = 0;
+                watch.due = true;
+                watch.pulseRemainingMs = watchIntervalMs;
+                dueEvents.push(watch);
+            }
+            continue;
+        }
+        if (!wasEligible) {
+            watch.pulseRemainingMs = watchIntervalMs;
+            pulseEvents.push(watch);
+            continue;
+        }
+        if (!(watch.pulseRemainingMs > 0) || !Number.isFinite(watch.pulseRemainingMs)) {
+            watch.pulseRemainingMs = watchIntervalMs;
+        }
+        watch.pulseRemainingMs = Math.max(0, watch.pulseRemainingMs - deltaMs);
+        if (watch.pulseRemainingMs <= 0) {
+            watch.pulseRemainingMs = watchIntervalMs;
+            pulseEvents.push(watch);
+        }
+    }
+    return { dueEvents, pulseEvents };
 }
 
 /** Record a heartbeat without shifting the current run's real start timestamp. */
@@ -70,6 +473,9 @@ export function schedulePoolBlock(state: FtState, poolId: string, position?: num
         plannedSec: Math.max(1, poolBlock.remainingSec),
         doneSec: poolBlock.doneSec,
         status: 'planned',
+        ...(poolBlock.weight !== undefined ? { weight: poolBlock.weight } : {}),
+        sourceId: poolBlock.sourceId ?? `task:${poolBlock.id}`,
+        chainId: poolBlock.chainId ?? uid('ch'),
         ...(poolBlock.noteLink ? { noteLink: poolBlock.noteLink } : {}),
         ...seriesProps(poolBlock),
     };
@@ -83,17 +489,22 @@ export function schedulePoolBlock(state: FtState, poolId: string, position?: num
 
 export function addPoolBlock(
     state: FtState,
-    input: { title: string; minutes: number; quadrant: Quadrant; presetId?: string; noteLink?: string; presetSeries?: string; seriesOrder?: number },
+    input: { title: string; minutes: number; quadrant: Quadrant; presetId?: string; noteLink?: string; presetSeries?: string; seriesOrder?: number; weight?: number; sourceId?: string; chainId?: string },
 ): PoolBlock {
     const title = input.title.trim();
     const minutes = Number.isFinite(input.minutes) ? Math.min(1440, Math.max(1, Math.round(input.minutes))) : 25;
     const noteLink = cleanLink(input.noteLink);
+    const id = uid('p');
+    const quadrant = isTaskWeight(input.weight) ? (weightToQuadrant(input.weight) ?? input.quadrant) : input.quadrant;
     const block: PoolBlock = {
-        id: uid('p'),
+        id,
         title: title || 'Untitled',
-        quadrant: input.quadrant,
+        quadrant,
         remainingSec: minutes * 60,
         doneSec: 0,
+        ...(isTaskWeight(input.weight) ? { weight: Math.round(input.weight * 100) / 100 } : {}),
+        sourceId: input.sourceId ?? `task:${id}`,
+        chainId: input.chainId ?? uid('ch'),
         ...(noteLink ? { noteLink } : {}),
         ...(input.presetSeries ? { presetSeries: input.presetSeries, seriesOrder: input.seriesOrder ?? 0 } : {}),
     };
@@ -104,7 +515,7 @@ export function addPoolBlock(
 export function updatePoolBlock(
     state: FtState,
     id: string,
-    patch: { title?: string; minutes?: number; quadrant?: Quadrant; noteLink?: string },
+    patch: { title?: string; minutes?: number; quadrant?: Quadrant; noteLink?: string; weight?: number },
 ): PoolBlock | null {
     const block = state.pool.find((item) => item.id === id);
     if (!block) return null;
@@ -120,6 +531,16 @@ export function updatePoolBlock(
         block.remainingSec = Math.max(1, Math.min(1440 * 60, Math.round(patch.minutes * 60)));
     }
     if (patch.quadrant && QUADRANTS.includes(patch.quadrant)) block.quadrant = patch.quadrant;
+    if (isTaskWeight(patch.weight)) {
+        const w = Math.round(patch.weight * 100) / 100;
+        const q = weightToQuadrant(w);
+        if (q) {
+            block.sourceId = block.sourceId ?? `task:${block.id}`;
+            propagateSourceWeight(state, block.sourceId, w);
+            block.weight = w;
+            block.quadrant = q;
+        }
+    }
     if ('noteLink' in patch) {
         const link = cleanLink(patch.noteLink);
         if (link) block.noteLink = link;
@@ -197,7 +618,7 @@ export function compactPresetSeries(state: FtState): void {
 /** Add one preset instance to a quadrant pool with today's next number in that series. */
 export function addPresetInstanceToPool(
     state: FtState,
-    preset: { title: string; minutes: number; quadrant: Quadrant },
+    preset: { id?: string; title: string; minutes: number; quadrant: Quadrant; weight?: number },
     targetQuadrant?: Quadrant,
 ): PoolBlock {
     const series = preset.title.trim() || 'Untitled';
@@ -207,6 +628,8 @@ export function addPresetInstanceToPool(
         quadrant: targetQuadrant ?? preset.quadrant,
         presetSeries: series,
         seriesOrder: nextSeriesOrder(state, series),
+        ...(isTaskWeight(preset.weight) ? { weight: preset.weight } : {}),
+        ...(preset.id ? { sourceId: `preset:${preset.id}` } : {}),
     });
     compactPresetSeries(state);
     return block;
@@ -274,23 +697,71 @@ export interface PauseResult {
  * block (carrying the earlier done seconds, drawn as its shadow), so it is the
  * first thing to resume and nothing is dropped back into a quadrant by default.
  */
-function pauseParts(current: TowerBlock, now: number, remainderId: string): { doneBlock: TowerBlock | null; plannedRemainder: TowerBlock | null } {
-    const elapsedSec = currentElapsedSec(current, now);
+function clampRecordedSec(wallElapsed: number, override?: number): number {
+    if (typeof override === 'number' && Number.isFinite(override)) {
+        return Math.max(0, Math.min(wallElapsed, override));
+    }
+    return Math.max(0, wallElapsed);
+}
+
+function pauseParts(
+    current: TowerBlock,
+    now: number,
+    remainderId: string,
+    actualSecOverride?: number,
+): { doneBlock: TowerBlock | null; plannedRemainder: TowerBlock | null } {
+    const wallElapsed = currentElapsedSec(current, now);
+    const elapsedSec = clampRecordedSec(wallElapsed, actualSecOverride);
     const priorDone = Math.max(0, current.doneSec ?? 0);
+    const startMs = current.runningSince ?? (now - wallElapsed * 1000);
+    const chainId = current.chainId ?? uid('ch');
+    const sourceId = current.sourceId ?? `task:${current.id}`;
     let doneBlock: TowerBlock | null = null;
+    if (current.openEnded) {
+        if (current.parallelWatchId) {
+            const finished: TowerBlock = {
+                ...current,
+                status: 'done',
+                actualSec: elapsedSec,
+                startedAt: startMs,
+                endedAt: startMs + elapsedSec * 1000,
+                elapsedSec: undefined,
+                runningSince: undefined,
+                openEnded: undefined,
+                parallelWatchId: undefined,
+                parallel: true,
+            };
+            return { doneBlock: finished, plannedRemainder: null };
+        }
+        const pending: TowerBlock = {
+            ...current,
+            status: 'done',
+            actualSec: elapsedSec,
+            startedAt: startMs,
+            endedAt: startMs + elapsedSec * 1000,
+            elapsedSec: undefined,
+            runningSince: undefined,
+            openEnded: undefined,
+            pendingClassify: true,
+        };
+        delete pending.quadrant;
+        return { doneBlock: pending, plannedRemainder: null };
+    }
     if (elapsedSec >= 1) {
         doneBlock = {
             ...current,
             status: 'done',
             actualSec: elapsedSec,
-            startedAt: current.runningSince ?? (now - elapsedSec * 1000),
-            endedAt: now,
+            startedAt: startMs,
+            endedAt: startMs + elapsedSec * 1000,
             elapsedSec: undefined,
             runningSince: undefined,
+            chainId,
+            sourceId,
         };
     }
     let plannedRemainder: TowerBlock | null = null;
-    if (current.kind === 'focus') {
+    if (current.kind === 'focus' && !current.openEnded) {
         const remainingSec = current.plannedSec - elapsedSec;
         if (remainingSec > 0.5) {
             plannedRemainder = {
@@ -301,6 +772,9 @@ function pauseParts(current: TowerBlock, now: number, remainderId: string): { do
                 plannedSec: remainingSec,
                 doneSec: priorDone + elapsedSec,
                 status: 'planned',
+                ...(isTaskWeight(current.weight) ? { weight: current.weight } : {}),
+                sourceId,
+                chainId,
                 ...(current.noteLink ? { noteLink: current.noteLink } : {}),
                 ...seriesProps(current),
             };
@@ -309,19 +783,25 @@ function pauseParts(current: TowerBlock, now: number, remainderId: string): { do
     return { doneBlock, plannedRemainder };
 }
 
-function pauseCurrentInternal(state: FtState, now: number): PauseResult {
+function pauseCurrentInternal(state: FtState, now: number, actualSecOverride?: number): PauseResult {
+    const runningNow = state.tower.find((block) => block.status === 'current');
+    if (runningNow?.openEnded && runningNow.parallelWatchId) {
+        const doneBlock = finishParallelHandlingInternal(state, now, 'temporary', actualSecOverride);
+        state.lastActiveAt = now;
+        return { done: doneBlock, plannedRemainder: null, hadCurrent: true };
+    }
     const { done, current, planned } = splitTower(state.tower);
     state.lastActiveAt = now;
     if (!current) return { done: null, plannedRemainder: null, hadCurrent: false };
-    const { doneBlock, plannedRemainder } = pauseParts(current, now, uid('p'));
+    const { doneBlock, plannedRemainder } = pauseParts(current, now, uid('p'), actualSecOverride);
     if (doneBlock) done.push(doneBlock);
     if (plannedRemainder) planned.unshift(plannedRemainder);
     state.tower = joinTower(done, null, planned);
     return { done: doneBlock, plannedRemainder, hadCurrent: true };
 }
 
-export function pauseCurrent(state: FtState, now: number): PauseResult {
-    return pauseCurrentInternal(state, now);
+export function pauseCurrent(state: FtState, now: number, actualSecOverride?: number): PauseResult {
+    return pauseCurrentInternal(state, now, actualSecOverride);
 }
 
 /** Add seconds to the remaining estimate of the running block (stacks on repeat). */
@@ -350,15 +830,22 @@ export interface PlannedExtraResult {
  * create a fresh block for the same task with the user-supplied minutes at the
  * TOP of the reserved queue (first planned block, ready to start next).
  */
-export function planExtraBlock(state: FtState, now: number, minutes: number): PlannedExtraResult | null {
+export function planExtraBlock(
+    state: FtState,
+    now: number,
+    minutes: number,
+    recordedSecOverride?: number,
+): PlannedExtraResult | null {
     const current = state.tower.find((block) => block.status === 'current');
-    if (!current || current.kind !== 'focus') return null;
+    if (!current || current.kind !== 'focus' || current.openEnded) return null;
     if (!Number.isFinite(minutes) || minutes < 1 || minutes > 1440) return null;
     const mins = Math.round(minutes);
     if (mins < 1) return null;
-    const ended = completeCurrent(state, now);
+    const ended = completeCurrent(state, now, recordedSecOverride);
     if (!ended) return null;
     const { done, current: nextCurrent, planned } = splitTower(state.tower);
+    const sourceId = current.sourceId ?? `task:${current.id}`;
+    if (ended) ended.sourceId = sourceId;
     const next: TowerBlock = {
         id: uid('p'),
         title: current.title,
@@ -367,6 +854,9 @@ export function planExtraBlock(state: FtState, now: number, minutes: number): Pl
         plannedSec: mins * 60,
         doneSec: 0,
         status: 'planned',
+        ...(isTaskWeight(current.weight) ? { weight: current.weight } : {}),
+        sourceId,
+        chainId: uid('ch'),
         ...(current.noteLink ? { noteLink: current.noteLink } : {}),
     };
     planned.unshift(next);
@@ -375,25 +865,146 @@ export function planExtraBlock(state: FtState, now: number, minutes: number): Pl
     return { ended, next };
 }
 
-/** Finish the running block now; everything elapsed is locked in as done. */
-export function completeCurrent(state: FtState, now: number): TowerBlock | null {
+/** Finish the running block now; optionally record a smaller actual duration (overtime edit). */
+export function completeCurrent(state: FtState, now: number, actualSecOverride?: number): TowerBlock | null {
+    const runningNow = state.tower.find((block) => block.status === 'current');
+    if (runningNow?.openEnded && runningNow.parallelWatchId) {
+        return finishParallelHandlingInternal(state, now, 'temporary', actualSecOverride);
+    }
     const { done, current, planned } = splitTower(state.tower);
     if (!current) return null;
-    const elapsedSec = Math.max(0, currentElapsedSec(current, now));
+    const wallElapsed = Math.max(0, currentElapsedSec(current, now));
+    const elapsedSec = clampRecordedSec(wallElapsed, actualSecOverride);
+    const startMs = current.runningSince ?? (now - wallElapsed * 1000);
     const doneBlock: TowerBlock = {
         ...current,
         status: 'done',
         actualSec: elapsedSec,
-        startedAt: current.runningSince ?? (now - elapsedSec * 1000),
-        endedAt: now,
+        startedAt: startMs,
+        endedAt: startMs + elapsedSec * 1000,
         doneSec: undefined,
         elapsedSec: undefined,
         runningSince: undefined,
+        sourceId: current.sourceId ?? `task:${current.id}`,
+        chainId: current.chainId ?? uid('ch'),
     };
     done.push(doneBlock);
     state.tower = joinTower(done, null, planned);
     state.lastActiveAt = now;
     return doneBlock;
+}
+
+/** Start the first reserved block automatically (used after explicit completion). */
+export function startNextPlanned(state: FtState, now: number): TowerBlock | null {
+    const { done, current, planned } = splitTower(state.tower);
+    if (current || planned.length === 0) return null;
+    const [next] = planned.splice(0, 1);
+    const started: TowerBlock = {
+        ...next,
+        status: 'current',
+        elapsedSec: 0,
+        runningSince: now,
+        actualSec: undefined,
+        startedAt: undefined,
+        endedAt: undefined,
+        sourceId: next.sourceId ?? `task:${next.id}`,
+        chainId: next.chainId ?? uid('ch'),
+    };
+    state.tower = joinTower(done, started, planned);
+    state.lastActiveAt = now;
+    return started;
+}
+
+export interface StartUrgentResult {
+    started: TowerBlock | null;
+    alreadyActive: boolean;
+    pausedDone: TowerBlock | null;
+    pausedRemainder: TowerBlock | null;
+}
+
+/** Start an open-ended urgent placeholder immediately, pausing any running block first. */
+export function startUrgentPlaceholder(state: FtState, now: number): StartUrgentResult {
+    const existing = state.tower.find((block) => block.status === 'current');
+    if (existing?.openEnded && !existing.parallelWatchId) {
+        return { started: null, alreadyActive: true, pausedDone: null, pausedRemainder: null };
+    }
+    const paused = existing ? pauseCurrentInternal(state, now) : { done: null, plannedRemainder: null, hadCurrent: false };
+    const { done, planned } = splitTower(state.tower);
+    const started: TowerBlock = {
+        id: uid('p'),
+        title: 'Urgent placeholder',
+        kind: 'focus',
+        plannedSec: 0,
+        status: 'current',
+        elapsedSec: 0,
+        runningSince: now,
+        openEnded: true,
+    };
+    state.tower = joinTower(done, started, planned);
+    state.lastActiveAt = now;
+    return {
+        started,
+        alreadyActive: false,
+        pausedDone: paused.done,
+        pausedRemainder: paused.plannedRemainder,
+    };
+}
+
+/** Stop the open-ended urgent placeholder at `now`, leaving a done block waiting for classification. */
+export function stopUrgentPlaceholder(state: FtState, now: number, actualSecOverride?: number): TowerBlock | null {
+    const { done, current, planned } = splitTower(state.tower);
+    if (!current || !current.openEnded || current.parallelWatchId) return null;
+    const wallElapsed = Math.max(0, currentElapsedSec(current, now));
+    const elapsedSec = clampRecordedSec(wallElapsed, actualSecOverride);
+    const startMs = current.runningSince ?? (now - wallElapsed * 1000);
+    const ended: TowerBlock = {
+        ...current,
+        status: 'done',
+        actualSec: elapsedSec,
+        startedAt: startMs,
+        endedAt: startMs + elapsedSec * 1000,
+        elapsedSec: undefined,
+        runningSince: undefined,
+        openEnded: undefined,
+        doneSec: undefined,
+        pendingClassify: true,
+    };
+    delete ended.quadrant;
+    done.push(ended);
+    state.tower = joinTower(done, null, planned);
+    state.lastActiveAt = now;
+    return ended;
+}
+
+/** Fill title / category (quadrant or fifth daily) for a stopped urgent placeholder. */
+export function classifyUrgentBlock(
+    state: FtState,
+    id: string,
+    input: { title: string; category: Quadrant | 'daily'; actualSec?: number },
+): TowerBlock | null {
+    const block = state.tower.find((item) => item.id === id && item.status === 'done' && item.pendingClassify);
+    if (!block) return null;
+    const title = input.title.trim();
+    if (!title) return null;
+    if (input.category !== 'daily' && !(QUADRANTS as string[]).includes(input.category)) return null;
+    if (typeof input.actualSec === 'number' && Number.isFinite(input.actualSec) && input.actualSec > 0) {
+        const start = block.startedAt ?? Date.now();
+        const endedAt = block.endedAt ?? start + (block.actualSec ?? 0) * 1000;
+        const maxSec = Math.max(1, (endedAt - start) / 1000);
+        block.actualSec = Math.max(0.1, Math.min(maxSec, input.actualSec));
+        block.endedAt = start + block.actualSec * 1000;
+    }
+    block.title = title.slice(0, 200);
+    block.pendingClassify = undefined;
+    if (input.category === 'daily') {
+        block.daily = true;
+        delete block.quadrant;
+        delete block.weight;
+    } else {
+        block.quadrant = input.category;
+        delete block.daily;
+    }
+    return block;
 }
 
 /** Pull a pending pool block straight into the current slot, pausing first. */
@@ -413,6 +1024,9 @@ export function startPoolBlock(state: FtState, poolId: string, now: number): boo
         status: 'current',
         elapsedSec: 0,
         runningSince: now,
+        ...(poolBlock.weight !== undefined ? { weight: poolBlock.weight } : {}),
+        sourceId: poolBlock.sourceId ?? `task:${poolBlock.id}`,
+        chainId: poolBlock.chainId ?? uid('ch'),
         ...(poolBlock.noteLink ? { noteLink: poolBlock.noteLink } : {}),
         ...seriesProps(poolBlock),
     };
@@ -438,6 +1052,8 @@ export function startTowerBlock(state: FtState, id: string, now: number): boolea
         actualSec: undefined,
         startedAt: undefined,
         endedAt: undefined,
+        sourceId: moved.sourceId ?? `task:${moved.id}`,
+        chainId: moved.chainId ?? uid('ch'),
     };
     state.tower = joinTower(done, current, planned);
     state.lastActiveAt = now;
@@ -511,7 +1127,7 @@ export function removePlannedBlock(state: FtState, id: string): boolean {
 export function updatePlannedBlock(
     state: FtState,
     id: string,
-    patch: { title?: string; minutes?: number; quadrant?: Quadrant; noteLink?: string },
+    patch: { title?: string; minutes?: number; quadrant?: Quadrant; noteLink?: string; weight?: number },
 ): TowerBlock | null {
     const block = state.tower.find((item) => item.id === id && item.status === 'planned');
     if (!block) return null;
@@ -529,6 +1145,16 @@ export function updatePlannedBlock(
     if (block.kind === 'focus' && patch.quadrant && QUADRANTS.includes(patch.quadrant)) {
         block.quadrant = patch.quadrant;
     }
+    if (block.kind === 'focus' && isTaskWeight(patch.weight)) {
+        const w = Math.round(patch.weight * 100) / 100;
+        const q = weightToQuadrant(w);
+        if (q) {
+            block.sourceId = block.sourceId ?? `task:${block.id}`;
+            propagateSourceWeight(state, block.sourceId, w);
+            block.weight = w;
+            block.quadrant = q;
+        }
+    }
     if ('noteLink' in patch) {
         const link = cleanLink(patch.noteLink);
         if (link) block.noteLink = link;
@@ -543,6 +1169,75 @@ export function updatePlannedBreakDuration(state: FtState, id: string, minutes: 
     const block = state.tower.find((item) => item.id === id && item.status === 'planned' && item.kind !== 'focus');
     if (!block) return false;
     block.plannedSec = Math.round(Math.min(240, Math.max(1, minutes)) * 60);
+    return true;
+}
+
+/** Edit a completed focus block (title, actual minutes, quadrant/daily, note link). */
+export function updateDoneBlock(
+    state: FtState,
+    id: string,
+    patch: { title?: string; minutes?: number; category?: Quadrant | 'daily'; noteLink?: string; weight?: number },
+): TowerBlock | null {
+    const block = state.tower.find((item) => item.id === id && item.status === 'done' && item.kind === 'focus' && !item.pendingClassify);
+    if (!block) return null;
+    if (typeof patch.title === 'string' && patch.title.trim()) block.title = patch.title.trim().slice(0, 200);
+    if (typeof patch.minutes === 'number' && Number.isFinite(patch.minutes)) {
+        const nextActual = Math.max(6, Math.min(1440 * 60, Math.round(patch.minutes * 60)));
+        const oldActual = block.actualSec ?? 0;
+        const started = block.startedAt ?? (block.endedAt !== undefined ? block.endedAt - oldActual * 1000 : undefined);
+        block.actualSec = nextActual;
+        if (started !== undefined) {
+            block.startedAt = started;
+            block.endedAt = started + nextActual * 1000;
+        }
+    }
+    if (patch.category === 'daily') {
+        block.daily = true;
+        delete block.quadrant;
+        delete block.weight;
+    } else if (patch.category && QUADRANTS.includes(patch.category)) {
+        block.quadrant = patch.category;
+        delete block.daily;
+        if (isTaskWeight(patch.weight)) {
+            const w = Math.round(patch.weight * 100) / 100;
+            const q = weightToQuadrant(w);
+            if (q) {
+                block.sourceId = block.sourceId ?? `task:${block.id}`;
+                propagateSourceWeight(state, block.sourceId, w);
+                block.weight = w;
+                block.quadrant = q;
+            }
+        }
+    } else if (isTaskWeight(patch.weight)) {
+        const w = Math.round(patch.weight * 100) / 100;
+        const q = weightToQuadrant(w);
+        if (q) {
+            delete block.daily;
+            block.sourceId = block.sourceId ?? `task:${block.id}`;
+            propagateSourceWeight(state, block.sourceId, w);
+            block.weight = w;
+            block.quadrant = q;
+        }
+    }
+    if ('noteLink' in patch) {
+        const link = cleanLink(patch.noteLink);
+        if (link) block.noteLink = link;
+        else delete block.noteLink;
+    }
+    return block;
+}
+
+/** Edit the actual minutes of a completed break block. */
+export function updateDoneBreakDuration(state: FtState, id: string, minutes: number): boolean {
+    if (!Number.isFinite(minutes)) return false;
+    const block = state.tower.find((item) => item.id === id && item.status === 'done' && item.kind !== 'focus');
+    if (!block) return false;
+    const nextActual = Math.max(6, Math.min(240 * 60, Math.round(minutes * 60)));
+    const oldActual = block.actualSec ?? 0;
+    const started = block.startedAt ?? (block.endedAt !== undefined ? block.endedAt - oldActual * 1000 : undefined);
+    block.actualSec = nextActual;
+    if (started !== undefined) block.startedAt = started;
+    if (started !== undefined) block.endedAt = started + nextActual * 1000;
     return true;
 }
 
@@ -762,7 +1457,7 @@ export function pruneHistoryDetails(records: DayRecord[]): DayRecord[] {
 }
 
 function recordFromBlocks(date: string, blocks: TowerBlock[], settings: Settings): DayRecord {
-    const summary = summarizeDoneBlocks(blocks, settings);
+    const summary = summarizeDoneBlocks(blocks, settings, 86400);
     return {
         date,
         blocks: blocks.map((block) => ({ ...block })),
@@ -818,6 +1513,7 @@ function makeSegmentDone(current: TowerBlock, segmentEndMs: number): TowerBlock 
         actualSec,
         startedAt: segmentStartMs,
         endedAt: endMs,
+        ...(current.openEnded ? { pendingClassify: true } : {}),
         ...(current.noteLink ? { noteLink: current.noteLink } : {}),
         ...seriesProps(current),
     };
@@ -836,7 +1532,17 @@ export function resumeCurrentAfterLoad(state: FtState, now: number): boolean {
     const segmentEnd = savedLastActive !== undefined
         ? Math.min(now, savedLastActive)
         : (current.runningSince ?? now);
+    if (current.openEnded && current.parallelWatchId) {
+        finishParallelHandlingInternal(state, segmentEnd, 'temporary');
+        state.lastActiveAt = now;
+        return true;
+    }
     const doneBlock = makeSegmentDone(current, segmentEnd);
+    if (current.openEnded) {
+        if (doneBlock) done.push(doneBlock);
+        state.tower = joinTower(done, null, planned);
+        return true;
+    }
     const workedSec = doneBlock?.actualSec ?? 0;
     if (doneBlock) done.push(doneBlock);
     const remainingSec = current.plannedSec - workedSec;
@@ -852,6 +1558,9 @@ export function resumeCurrentAfterLoad(state: FtState, now: number): boolean {
             status: 'current',
             elapsedSec: 0,
             runningSince: now,
+            ...(current.weight !== undefined ? { weight: current.weight } : {}),
+            sourceId: current.sourceId ?? `task:${current.id}`,
+            chainId: current.chainId ?? uid('ch'),
             ...(current.noteLink ? { noteLink: current.noteLink } : {}),
             ...seriesProps(current),
         };
@@ -891,6 +1600,11 @@ export function archiveIfNeeded(
     const freezeAt = lastActiveOverride !== undefined && Number.isFinite(lastActiveOverride)
         ? Math.min(boundaryMs, lastActiveOverride)
         : boundaryMs;
+
+    const handlingAtBoundary = state.tower.find((block) => block.status === 'current');
+    if (handlingAtBoundary?.openEnded && handlingAtBoundary.parallelWatchId) {
+        finishParallelHandlingInternal(state, freezeAt, 'temporary');
+    }
 
     const { done, current, planned } = splitTower(state.tower);
     const items: CarryOverItem[] = [];
@@ -933,8 +1647,22 @@ export function archiveIfNeeded(
             quadrant: block.quadrant,
             remainingSec: block.remainingSec,
             doneSec: Math.max(0, block.doneSec),
+            ...(block.weight !== undefined ? { weight: block.weight } : {}),
+            ...(block.sourceId ? { sourceId: block.sourceId } : {}),
             ...(block.noteLink ? { noteLink: block.noteLink } : {}),
             ...seriesProps(block),
+        });
+    }
+    for (const watch of state.parallel ?? []) {
+        items.push({
+            id: uid('p'),
+            title: watch.title,
+            quadrant: watch.quadrant,
+            remainingSec: Math.max(60, Math.round(watch.remainingSec > 0.5 ? watch.remainingSec : 60)),
+            doneSec: Math.max(0, watch.handledSec),
+            ...(watch.weight !== undefined ? { weight: watch.weight } : {}),
+            ...(watch.sourceId ? { sourceId: watch.sourceId } : {}),
+            ...(watch.noteLink ? { noteLink: watch.noteLink } : {}),
         });
     }
 
@@ -953,11 +1681,10 @@ export function archiveIfNeeded(
     }
 
     const chronologicalDone = done.slice().sort((a, b) => (a.startedAt ?? 0) - (b.startedAt ?? 0));
-    if (chronologicalDone.length > 0) {
-        upsertHistoryRecord(state, recordFromBlocks(state.dayKey, chronologicalDone, settings), settings);
-    }
+    upsertHistoryRecord(state, recordFromBlocks(state.dayKey, chronologicalDone, settings), settings);
     state.tower = [];
     state.pool = [];
+    state.parallel = [];
     state.dayKey = today;
     state.lastActiveAt = now;
     return true;
@@ -976,7 +1703,18 @@ export function handleSuspendGap(
         state.lastActiveAt = now;
         return false;
     }
+    if (current.openEnded && current.parallelWatchId) {
+        finishParallelHandlingInternal(state, lastTickAt, 'temporary');
+        state.lastActiveAt = now;
+        return true;
+    }
     const doneBlock = makeSegmentDone(current, lastTickAt);
+    if (current.openEnded) {
+        if (doneBlock) done.push(doneBlock);
+        state.tower = joinTower(done, null, planned);
+        state.lastActiveAt = now;
+        return true;
+    }
     const workedSec = doneBlock?.actualSec ?? 0;
     if (doneBlock) done.push(doneBlock);
     const remainingSec = current.plannedSec - workedSec;
@@ -992,6 +1730,9 @@ export function handleSuspendGap(
             status: 'current',
             elapsedSec: 0,
             runningSince: now,
+            ...(current.weight !== undefined ? { weight: current.weight } : {}),
+            sourceId: current.sourceId ?? `task:${current.id}`,
+            chainId: current.chainId ?? uid('ch'),
             ...(current.noteLink ? { noteLink: current.noteLink } : {}),
             ...seriesProps(current),
         };
@@ -1020,6 +1761,8 @@ export function acceptCarryOver(state: FtState): number {
             quadrant: item.quadrant,
             remainingSec: Math.max(1, item.remainingSec),
             doneSec: Math.max(0, item.doneSec),
+            ...(item.weight !== undefined ? { weight: item.weight } : {}),
+            ...(item.sourceId ? { sourceId: item.sourceId } : {}),
             ...(item.noteLink ? { noteLink: item.noteLink } : {}),
             ...(item.presetSeries && order !== undefined ? { presetSeries: item.presetSeries, seriesOrder: order } : {}),
         });
@@ -1073,7 +1816,7 @@ export function lastNDays(state: FtState, settings: Settings, now: number, days:
     const count = Math.min(MAX_DAYS_RANGE, Math.max(1, Math.round(Number.isFinite(days) ? days : 7)));
     const byDate = new Map(state.history.map((record) => [record.date, record]));
     const todayKey = dateKey(now);
-    const todaySummary: DaySummary = summarizeDoneBlocks(state.tower, settings);
+    const todaySummary: DaySummary = summarizeDoneBlocks(state.tower, settings, elapsedDaySec(now));
     const bars: DayBar[] = [];
     for (let offset = count - 1; offset >= 0; offset--) {
         const day = new Date(now);
@@ -1093,18 +1836,20 @@ export function lastNDays(state: FtState, settings: Settings, now: number, days:
             });
             continue;
         }
-        // Recompute from stored blocks when available so scores/colors match current settings everywhere.
-        const summary = record && !record.detailPruned && record.blocks.length > 0
-            ? summarizeDoneBlocks(record.blocks, settings)
+        // Recompute from stored blocks (or aggregate fields) so scores/colors match current settings everywhere.
+        const summary = record
+            ? (!record.detailPruned && record.blocks.length > 0
+                ? summarizeDoneBlocks(record.blocks, settings, 86400)
+                : summarizeRecordTotals(record, settings))
             : null;
         bars.push({
             date: key,
             isToday: false,
-            focusSec: summary ? summary.focusSec : (record?.focusSec ?? 0),
-            breakSec: summary ? summary.breakSec : (record?.breakSec ?? 0),
-            score: summary ? summary.score : (record?.score ?? 0),
-            quadrantSec: summary ? summary.quadrantSec : (record?.quadrantSec ?? { q1: 0, q2: 0, q3: 0, q4: 0 }),
-            mixedColor: summary ? summary.mixedColor : (record?.mixedColor ?? null),
+            focusSec: summary ? summary.focusSec : 0,
+            breakSec: summary ? summary.breakSec : 0,
+            score: summary ? summary.score : 0,
+            quadrantSec: summary ? summary.quadrantSec : { q1: 0, q2: 0, q3: 0, q4: 0 },
+            mixedColor: summary ? summary.mixedColor : null,
         });
     }
     return bars;
@@ -1115,6 +1860,7 @@ export function addPreset(
     title: string,
     minutes: number,
     quadrant: Quadrant = 'q1',
+    weight?: number,
 ): PresetBlock {
     const preset: PresetBlock = {
         id: uid('pre'),
@@ -1122,6 +1868,10 @@ export function addPreset(
         minutes: Math.min(1440, Math.max(1, Math.round(Number.isFinite(minutes) ? minutes : 25))),
         quadrant,
     };
+    if (isTaskWeight(weight)) {
+        preset.weight = Math.round(weight * 100) / 100;
+        preset.quadrant = weightToQuadrant(preset.weight) ?? preset.quadrant;
+    }
     settings.presets.push(preset);
     return preset;
 }
@@ -1129,7 +1879,7 @@ export function addPreset(
 export function updatePreset(
     settings: Settings,
     id: string,
-    patch: { title?: string; minutes?: number; quadrant?: Quadrant },
+    patch: { title?: string; minutes?: number; quadrant?: Quadrant; weight?: number },
 ): boolean {
     const preset = settings.presets.find((item) => item.id === id);
     if (!preset) return false;
@@ -1138,6 +1888,10 @@ export function updatePreset(
         preset.minutes = Math.min(1440, Math.max(1, Math.round(patch.minutes)));
     }
     if (patch.quadrant && QUADRANTS.includes(patch.quadrant)) preset.quadrant = patch.quadrant;
+    if (isTaskWeight(patch.weight)) {
+        preset.weight = Math.round(patch.weight * 100) / 100;
+        preset.quadrant = weightToQuadrant(preset.weight) ?? preset.quadrant;
+    }
     return true;
 }
 
@@ -1145,5 +1899,29 @@ export function removePreset(settings: Settings, id: string): boolean {
     const index = settings.presets.findIndex((item) => item.id === id);
     if (index < 0) return false;
     settings.presets.splice(index, 1);
+    return true;
+}
+
+/** Reorder presets within one shelf/quadrant; beforeId=null appends after that quadrant's presets. */
+export function reorderPresetInQuadrant(settings: Settings, id: string, beforeId: string | null): boolean {
+    const list = settings.presets.slice();
+    const fromIndex = list.findIndex((item) => item.id === id);
+    if (fromIndex < 0) return false;
+    const [moving] = list.splice(fromIndex, 1);
+    const quadrant = moving.quadrant ?? 'q1';
+    if (beforeId) {
+        const targetIndex = list.findIndex((item) => item.id === beforeId && (item.quadrant ?? 'q1') === quadrant);
+        if (targetIndex >= 0) {
+            list.splice(targetIndex, 0, moving);
+            settings.presets = list;
+            return true;
+        }
+    }
+    let lastIndex = -1;
+    for (let i = 0; i < list.length; i++) {
+        if ((list[i].quadrant ?? 'q1') === quadrant) lastIndex = i;
+    }
+    list.splice(lastIndex >= 0 ? lastIndex + 1 : fromIndex, 0, moving);
+    settings.presets = list;
     return true;
 }

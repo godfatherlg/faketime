@@ -1,8 +1,9 @@
 import { ItemView, Notice, WorkspaceLeaf, setIcon } from 'obsidian';
 import type FakeTimePlugin from '../main';
-import { immediateBreakEligibility, type BreakEligibility } from './engine';
+import { canAddParallelWatch, immediateBreakEligibility, parallelWatchView, type BreakEligibility } from './engine';
 import {
     QUADRANTS,
+    type ParallelWatch,
     type PoolBlock,
     type PresetBlock,
     type Quadrant,
@@ -11,9 +12,12 @@ import {
 } from './types';
 import {
     BREAK_COLOR,
+    DAILY_COLOR,
+    URGENT_COLOR,
     computeSchedule,
     contrastTextColor,
     doneShadowRatio,
+    elapsedDaySec,
     formatClock,
     formatShortDuration,
     formatTimer,
@@ -21,10 +25,21 @@ import {
     poolShadow,
     standardTargetScore,
     summarizeDoneBlocks,
+    effectiveBlockWeight,
+    isTaskWeight,
+    weightTintColor,
     type Schedule,
 } from './timing';
 import { isChinese, quadrantLabel, tt, ttf } from './i18n';
-import { AddBlockModal, EditBreakModal, PlanExtraTimeModal, PresetModal } from './modals';
+import {
+    AddBlockModal,
+    EditBreakModal,
+    ParallelIntervalModal,
+    PlanExtraTimeModal,
+    PresetModal,
+    PresetTempTimeModal,
+    UrgentClassifyModal,
+} from './modals';
 import { exportStateToMarkdown } from './exportHook';
 import { setAccessibleName } from './a11y';
 
@@ -56,6 +71,7 @@ interface LiveRefs {
     currentStatus: HTMLElement | null;
     summaryDone: HTMLElement | null;
     summaryFinish: HTMLElement | null;
+    summaryScore: HTMLElement | null;
     overtimeActions: HTMLElement | null;
     flag: HTMLElement | null;
     detail: HTMLElement | null;
@@ -78,6 +94,7 @@ function emptyLive(): LiveRefs {
         currentStatus: null,
         summaryDone: null,
         summaryFinish: null,
+        summaryScore: null,
         overtimeActions: null,
         flag: null,
         detail: null,
@@ -97,6 +114,16 @@ type DragState =
 function blockLabel(block: TowerBlock): string {
     if (block.kind === 'shortBreak') return tt('Short break');
     if (block.kind === 'longBreak') return tt('Long break');
+    if (block.openEnded && block.status === 'current') {
+        if (block.parallelWatchId) {
+            return ttf('Parallel: {title}', { title: block.title === 'Untitled' ? tt('Untitled') : block.title });
+        }
+        return tt('Urgent placeholder');
+    }
+    if (block.pendingClassify) return tt('Pending classification');
+    if (block.daily) return block.title && block.title !== 'Untitled' && block.title !== 'Urgent placeholder'
+        ? block.title
+        : tt('Daily');
     return block.title === 'Untitled' ? tt('Untitled') : block.title;
 }
 
@@ -159,6 +186,7 @@ export class FakeTimeView extends ItemView {
     private detailTextEl: HTMLElement | null = null;
     private poolDrop: { quadrant: Quadrant; beforeId: string | null } | null = null;
     private flashTimer: number | null = null;
+    private presetOverrides = new Map<string, { minutes: number; timer: number }>();
     private breakButtonsBound = new WeakSet<HTMLElement>();
     private lastBreakSignature = '';
 
@@ -189,6 +217,7 @@ export class FakeTimeView extends ItemView {
     }
 
     async onClose(): Promise<void> {
+        this.clearPresetOverrideTimers();
         if (this.tickHandle !== null) window.clearInterval(this.tickHandle);
         this.tickHandle = null;
         if (this.lineFrame !== null) this.win().cancelAnimationFrame(this.lineFrame);
@@ -243,7 +272,7 @@ export class FakeTimeView extends ItemView {
             this.renderDetail(
                 this.live.detail,
                 computeSchedule(this.plugin.state.tower, now),
-                summarizeDoneBlocks(this.plugin.state.tower, this.plugin.settings),
+                summarizeDoneBlocks(this.plugin.state.tower, this.plugin.settings, elapsedDaySec(now)),
                 this.plugin.settings,
             );
         }
@@ -306,7 +335,8 @@ export class FakeTimeView extends ItemView {
         const settings = this.plugin.settings;
         const now = Date.now();
         const schedule = computeSchedule(state.tower, now);
-        const summary = summarizeDoneBlocks(state.tower, settings);
+        const summary = summarizeDoneBlocks(state.tower, settings, elapsedDaySec(now));
+        this.prunePresetOverrides(settings);
 
         const root = contentEl.createDiv({ cls: 'ft-root' });
         this.renderHeader(root, schedule, summary, settings);
@@ -365,6 +395,171 @@ export class FakeTimeView extends ItemView {
         dismissBtn.addEventListener('click', () => { void this.plugin.dismissCarryOver(); });
     }
 
+    private async finishUrgent(blockId: string): Promise<void> {
+        const ended = await this.plugin.endUrgentPlaceholder(blockId, Date.now());
+        if (ended) new UrgentClassifyModal(this.app, this.plugin, ended.id, true).open();
+    }
+
+    private parallelUnavailableTip(quadrant: 'q2' | 'q3'): string {
+        return quadrant === 'q2'
+            ? tt('Q2 can join parallel watch only while a Q1 or Q3 main task is running')
+            : tt('Q3 can join parallel watch only while a Q1 main task is running');
+    }
+
+    private parallelStatusText(watch: ParallelWatch, view: ReturnType<typeof parallelWatchView>): string {
+        if (view.phase === 'handling') return tt('Handling…');
+        if (view.phase === 'waiting') {
+            const waiting = watch.quadrant === 'q2' ? tt('Waiting for Q1 or Q3') : tt('Waiting for Q1');
+            return watch.due ? `${tt('Due')} · ${waiting}` : waiting;
+        }
+        if (view.phase === 'due') return tt('Time to handle');
+        return ttf('Next reminder {time}', { time: formatTimer(Math.ceil(Math.max(0, watch.remainingMs) / 1000)) });
+    }
+
+    private applyParallelChipState(
+        chip: HTMLElement,
+        watch: ParallelWatch,
+        view: ReturnType<typeof parallelWatchView>,
+    ): void {
+        chip.toggleClass('is-handling', view.phase === 'handling');
+        chip.toggleClass('is-waiting', view.phase === 'waiting');
+        chip.toggleClass('is-due', watch.due && view.phase !== 'handling');
+        chip.toggleClass('is-active', view.phase === 'active');
+        const meta = chip.querySelector<HTMLElement>('.ft-watch-meta');
+        if (meta) meta.setText(this.parallelStatusText(watch, view));
+        const go = chip.querySelector<HTMLButtonElement>('.ft-watch-go');
+        if (go) {
+            go.disabled = !view.canHandle;
+            go.setText(tt('Handle now'));
+            go.setAttr('data-tip', view.phase === 'waiting'
+                ? (watch.quadrant === 'q2'
+                    ? tt('Needs a running Q1 or Q3 main task to handle this watched task')
+                    : tt('Needs a running Q1 main task to handle this watched task'))
+                : tt('Pause the current main task, handle this watched task and come back'));
+        }
+        const interval = chip.querySelector<HTMLButtonElement>('.ft-watch-interval');
+        if (interval) interval.disabled = view.phase === 'handling';
+        const remove = chip.querySelector<HTMLButtonElement>('.ft-watch-remove');
+        if (remove) remove.disabled = view.phase === 'handling';
+    }
+
+    private renderParallelStrip(container: HTMLElement, settings: Settings): void {
+        const watches = this.plugin.state.parallel ?? [];
+        if (watches.length === 0) return;
+        const strip = container.createDiv({ cls: 'ft-parallel-strip' });
+        strip.createSpan({ cls: 'ft-parallel-label', text: tt('Parallel watch') });
+        const chips = strip.createDiv({ cls: 'ft-parallel-chips' });
+        for (const watch of watches) {
+            const color = quadrantColor(settings, watch.quadrant);
+            const chip = chips.createDiv({ cls: 'ft-watch-chip' });
+            chip.setAttr('data-watch-id', watch.id);
+            chip.setCssProps({ '--ft-qcolor': color });
+            const dot = chip.createSpan({ cls: 'ft-dot' });
+            dot.setCssStyles({ backgroundColor: color });
+            const main = chip.createDiv({ cls: 'ft-watch-main' });
+            main.createSpan({ cls: 'ft-watch-title', text: watch.title === 'Untitled' ? tt('Untitled') : watch.title });
+            main.createSpan({ cls: 'ft-watch-meta' });
+            const actions = chip.createDiv({ cls: 'ft-watch-actions' });
+            const go = actions.createEl('button', { cls: 'ft-mini-btn ft-watch-go', text: tt('Handle now'), attr: { type: 'button' } });
+            go.addEventListener('click', (event) => {
+                event.stopPropagation();
+                void this.plugin.startParallelHandling(watch.id);
+            });
+            this.iconButton(actions, 'ft-watch-interval', 'clock', tt('Change reminder interval for this watched task'), () => {
+                new ParallelIntervalModal(this.app, this.plugin, watch.id).open();
+            });
+            this.iconButton(actions, 'ft-watch-remove', 'corner-up-left', tt('Remove from parallel watch and return it to its quadrant'), () => {
+                void this.plugin.removeParallelWatch(watch.id);
+            });
+            chip.addEventListener('dblclick', (event) => {
+                if ((event.target as HTMLElement | null)?.closest('button')) return;
+                event.preventDefault();
+                event.stopPropagation();
+                new ParallelIntervalModal(this.app, this.plugin, watch.id).open();
+            });
+            const view = parallelWatchView(this.plugin.state, watch);
+            this.applyParallelChipState(chip, watch, view);
+            this.attachTooltip(chip, () => {
+                const live = (this.plugin.state.parallel ?? []).find((item) => item.id === watch.id);
+                if (!live) return [];
+                const liveView = parallelWatchView(this.plugin.state, live);
+                const lines = [
+                    live.title === 'Untitled' ? tt('Untitled') : live.title,
+                    `${quadrantLabel(live.quadrant)} · ${this.parallelStatusText(live, liveView)}`,
+                    ttf('Handled {count} time(s), {duration} total', {
+                        count: live.handledCount,
+                        duration: formatShortDuration(live.handledSec),
+                    }),
+                    ttf('Remaining estimate {duration}', { duration: live.remainingSec > 1 ? formatShortDuration(live.remainingSec) : '—' }),
+                    ttf('Reminder interval {minutes} min', { minutes: Math.max(1, Math.round(live.intervalMs / 60000)) }),
+                    tt('Double-click to change this task\'s interval, or use the clock button'),
+                ];
+                return lines;
+            });
+        }
+    }
+
+    private renderChainOverlays(tower: HTMLElement, schedule: Schedule, settings: Settings): void {
+        for (const el of Array.from(tower.querySelectorAll('.ft-chain-layer'))) el.remove();
+        const groups = new Map<string, { minStart: number; maxEnd: number; sample: TowerBlock; count: number }>();
+        const teeth: TowerBlock[] = [];
+        for (const block of this.plugin.state.tower) {
+            if (block.kind !== 'focus' || block.daily || block.pendingClassify) continue;
+            const timing = schedule.timings[block.id];
+            if (!timing) continue;
+            if (block.parentChainId) teeth.push(block);
+            if (block.chainId) {
+                const existing = groups.get(block.chainId);
+                if (existing) {
+                    existing.minStart = Math.min(existing.minStart, timing.start);
+                    existing.maxEnd = Math.max(existing.maxEnd, timing.end);
+                    existing.count++;
+                } else {
+                    groups.set(block.chainId, { minStart: timing.start, maxEnd: timing.end, sample: block, count: 1 });
+                }
+            }
+        }
+        const parentIds = new Set(teeth.map((block) => block.parentChainId).filter((id): id is string => !!id));
+        for (const [chainId, group] of groups) {
+            if (group.count < 2 && !parentIds.has(chainId)) continue;
+            const top = this.timeToY(group.maxEnd);
+            const bottom = this.timeToY(group.minStart);
+            const height = bottom - top;
+            if (height < 4) continue;
+            const color = weightTintColor(
+                quadrantColor(settings, group.sample.quadrant ?? 'q1'),
+                effectiveBlockWeight(group.sample, settings),
+            );
+            const rail = tower.createDiv({ cls: 'ft-chain-rail ft-chain-layer' });
+            rail.setCssStyles({ top: `${Math.round(top)}px`, height: `${Math.round(height)}px`, backgroundColor: color });
+        }
+        for (const block of teeth) {
+            const timing = schedule.timings[block.id];
+            if (!timing) continue;
+            const top = this.timeToY(timing.end);
+            const bottom = this.timeToY(timing.start);
+            const height = Math.max(8, bottom - top);
+            const color = weightTintColor(
+                quadrantColor(settings, block.quadrant ?? 'q2'),
+                effectiveBlockWeight(block, settings),
+            );
+            const branch = tower.createDiv({ cls: 'ft-chain-branch ft-chain-layer' });
+            branch.setCssStyles({ top: `${Math.round(top)}px`, height: `${Math.round(height)}px`, backgroundColor: color });
+        }
+    }
+
+    private updateParallelStripLive(): void {
+        const chips = Array.from(this.contentEl.querySelectorAll<HTMLElement>('.ft-watch-chip[data-watch-id]'));
+        if (chips.length === 0) return;
+        const watches = this.plugin.state.parallel ?? [];
+        for (const chip of chips) {
+            const id = chip.getAttribute('data-watch-id');
+            const watch = watches.find((item) => item.id === id);
+            if (!watch) continue;
+            this.applyParallelChipState(chip, watch, parallelWatchView(this.plugin.state, watch));
+        }
+    }
+
     private renderHeader(
         container: HTMLElement,
         schedule: Schedule,
@@ -395,17 +590,28 @@ export class FakeTimeView extends ItemView {
 
         const currentCard = header.createDiv({ cls: 'ft-current-card' });
         const current = schedule.current;
+        const isParallelHandling = current?.block.openEnded === true && !!current.block.parallelWatchId;
         const status = currentCard.createDiv({ cls: 'ft-current-status' });
-        status.createSpan({ text: current ? tt('Now') : tt('Nothing running') });
+        status.createSpan({
+            text: current
+                ? (current.block.openEnded ? (isParallelHandling ? tt('Parallel handling') : tt('Urgent placeholder')) : tt('Now'))
+                : tt('Nothing running'),
+        });
         if (current) {
             const currentBlock = current.block;
-            const color = currentBlock.kind === 'focus' ? quadrantColor(settings, currentBlock.quadrant) : BREAK_COLOR;
+            const color = currentBlock.openEnded && !isParallelHandling
+                ? URGENT_COLOR
+                : currentBlock.kind === 'focus'
+                    ? quadrantColor(settings, currentBlock.quadrant)
+                    : BREAK_COLOR;
             const swatch = status.createSpan({ cls: 'ft-dot' });
             swatch.setCssStyles({ backgroundColor: color });
-            if (currentBlock.kind === 'focus') {
+            if (currentBlock.openEnded && !isParallelHandling) {
+                status.createSpan({ cls: 'ft-current-quadrant', text: tt('Open-ended') });
+            } else if (currentBlock.kind === 'focus') {
                 status.createSpan({ cls: 'ft-current-quadrant', text: quadrantLabel(quadrantOf(currentBlock)) });
             }
-            if (current.overtimeSec > 0) status.addClass('is-overtime');
+            if (current.overtimeSec > 0 && !currentBlock.openEnded) status.addClass('is-overtime');
         }
         this.live.currentStatus = status;
 
@@ -416,7 +622,10 @@ export class FakeTimeView extends ItemView {
         });
         if (current) currentTitle.addClass('has-current');
         if (current) {
-            const color = current.block.kind === 'focus' ? quadrantColor(settings, current.block.quadrant) : BREAK_COLOR;
+            const color = current.block.openEnded && !isParallelHandling
+                ? URGENT_COLOR
+                : current.block.kind === 'focus' ? quadrantColor(settings, current.block.quadrant) : BREAK_COLOR;
+            if (current.block.openEnded) currentCard.addClass(isParallelHandling ? 'is-parallel-handling' : 'is-urgent-placeholder');
             const timerRow = currentMain.createDiv({ cls: 'ft-current-timer-row' });
             const timerEl = timerRow.createSpan({ cls: 'ft-current-timer' });
             this.live.currentTimer = timerEl;
@@ -426,56 +635,85 @@ export class FakeTimeView extends ItemView {
             const progressFill = progress.createDiv({ cls: 'ft-current-progress-fill' });
             this.live.currentProgress = progressFill;
             progressFill.setCssStyles({ backgroundColor: color });
+            if (current.block.openEnded) progress.addClass('is-hidden');
             const controls = currentCard.createDiv({ cls: 'ft-current-controls' });
-            const pauseTip = current.block.kind === 'focus'
-                ? tt('Pause (remainder stays first on the tower)')
-                : tt('End break now (remaining break time is not kept)');
-            const pauseBtn = controls.createEl('button', {
-                cls: 'ft-btn ft-btn-pause',
-                text: tt('Pause'),
-                attr: { 'data-tip': pauseTip },
-            });
-            pauseBtn.addEventListener('click', () => { void this.plugin.pauseCurrent(); });
-            const completeBtn = controls.createEl('button', { cls: 'ft-btn mod-cta ft-btn-complete', text: tt('Complete') });
-            completeBtn.addEventListener('click', () => { void this.plugin.completeCurrent(); });
-            const addFiveBtn = controls.createEl('button', {
-                cls: 'ft-btn ft-btn-plus5',
-                text: '+5m',
-                attr: { 'data-tip': tt('Add 5 minutes to the running block') },
-            });
-            addFiveBtn.addEventListener('click', () => { void this.plugin.extendCurrent(5 * 60); });
-            if (current.block.noteLink) {
-                this.iconButton(controls, 'ft-current-open-link', 'link-2', ttf('Open linked note: {link}', { link: current.block.noteLink }), () => {
-                    if (current.block.noteLink) this.plugin.openNoteLink(current.block.noteLink);
+            if (current.block.openEnded) {
+                if (isParallelHandling) {
+                    const tempBtn = controls.createEl('button', {
+                        cls: 'ft-btn mod-cta ft-btn-parallel-temp',
+                        text: tt('Done for now, go back'),
+                        attr: { 'data-tip': tt('Record this handled segment, keep this task in parallel watch and resume the paused urgent task') },
+                    });
+                    tempBtn.addEventListener('click', () => { void this.plugin.finishParallelHandling(current.block.id, 'temporary'); });
+                    const finalBtn = controls.createEl('button', {
+                        cls: 'ft-btn ft-btn-parallel-final',
+                        text: tt('Finish completely, go back'),
+                        attr: { 'data-tip': tt('Record this segment, remove this task from parallel watch and resume the paused urgent task') },
+                    });
+                    finalBtn.addEventListener('click', () => { void this.plugin.finishParallelHandling(current.block.id, 'final'); });
+                } else {
+                    const finishBtn = controls.createEl('button', {
+                        cls: 'ft-btn mod-cta ft-btn-finish-urgent',
+                        text: tt('Finish and classify'),
+                        attr: { 'data-tip': tt('Stop this open-ended urgent timer and fill what it was + its category') },
+                    });
+                    finishBtn.addEventListener('click', () => { void this.finishUrgent(current.block.id); });
+                }
+            } else {
+                const pauseTip = current.block.kind === 'focus'
+                    ? tt('Pause (remainder stays first on the tower)')
+                    : tt('End break now (remaining break time is not kept)');
+                const pauseBtn = controls.createEl('button', {
+                    cls: 'ft-btn ft-btn-pause',
+                    text: tt('Pause'),
+                    attr: { 'data-tip': pauseTip },
                 });
-            }
+                pauseBtn.addEventListener('click', () => { void this.plugin.pauseCurrent(); });
+                const completeBtn = controls.createEl('button', { cls: 'ft-btn mod-cta ft-btn-complete', text: tt('Complete') });
+                completeBtn.addEventListener('click', () => { void this.plugin.completeCurrent(); });
+                const addFiveBtn = controls.createEl('button', {
+                    cls: 'ft-btn ft-btn-plus5',
+                    text: '+5m',
+                    attr: { 'data-tip': tt('Add 5 minutes to the running block') },
+                });
+                addFiveBtn.addEventListener('click', () => { void this.plugin.extendCurrent(5 * 60); });
+                if (current.block.noteLink) {
+                    this.iconButton(controls, 'ft-current-open-link', 'link-2', ttf('Open linked note: {link}', { link: current.block.noteLink }), () => {
+                        if (current.block.noteLink) this.plugin.openNoteLink(current.block.noteLink);
+                    });
+                }
 
-            const overtime = currentCard.createDiv({ cls: 'ft-overtime-actions' });
-            if (current.overtimeSec > 0) overtime.addClass('is-visible');
-            const fastComplete = overtime.createEl('button', {
-                cls: 'ft-mini-btn ft-overtime-complete',
-                text: tt('Complete current'),
-            });
-            fastComplete.addEventListener('click', () => { void this.plugin.completeCurrent(); });
-            const extendBtn = overtime.createEl('button', {
-                cls: 'ft-mini-btn ft-overtime-extend',
-                text: ttf('Give {count} more min', { count: 5 }),
-            });
-            extendBtn.addEventListener('click', () => { void this.plugin.extendCurrent(5 * 60); });
-            if (current.block.kind === 'focus') {
-                const planBtn = overtime.createEl('button', {
-                    cls: 'ft-mini-btn ft-overtime-plan',
-                    text: tt('Plan more time…'),
-                    attr: {
-                        'data-tip': tt('End this segment now, enter how many minutes you plan next, and create another block for the same task at the top of the reserved queue (Cancel keeps the timer running)'),
-                    },
+                const overtime = currentCard.createDiv({ cls: 'ft-overtime-actions' });
+                if (current.overtimeSec > 0) overtime.addClass('is-visible');
+                const nextAuto = settings.autoStartNext && schedule.planned.length > 0;
+                const fastComplete = overtime.createEl('button', {
+                    cls: 'ft-mini-btn ft-overtime-complete',
+                    text: nextAuto
+                        ? (current.block.kind === 'focus' ? tt('Complete and start next') : tt('End break and start next'))
+                        : tt('Complete current'),
                 });
-                planBtn.addEventListener('click', () => {
-                    new PlanExtraTimeModal(this.app, this.plugin, current.block.id, Date.now()).open();
+                fastComplete.addEventListener('click', () => { void this.plugin.completeCurrent(); });
+                const extendBtn = overtime.createEl('button', {
+                    cls: 'ft-mini-btn ft-overtime-extend',
+                    text: ttf('Give {count} more min', { count: 5 }),
                 });
+                extendBtn.addEventListener('click', () => { void this.plugin.extendCurrent(5 * 60); });
+                if (current.block.kind === 'focus') {
+                    const planBtn = overtime.createEl('button', {
+                        cls: 'ft-mini-btn ft-overtime-plan',
+                        text: tt('Plan more time…'),
+                        attr: {
+                            'data-tip': tt('End this segment now, enter how many minutes you plan next, and create another block for the same task at the top of the reserved queue (Cancel keeps the timer running)'),
+                        },
+                    });
+                    planBtn.addEventListener('click', () => {
+                        new PlanExtraTimeModal(this.app, this.plugin, current.block.id, Date.now()).open();
+                    });
+                }
+                this.live.overtimeActions = overtime;
             }
-            this.live.overtimeActions = overtime;
         }
+        this.renderParallelStrip(header, settings);
 
         const summaryRow = header.createDiv({ cls: 'ft-summary-row' });
         const doneEl = summaryRow.createSpan({ cls: 'ft-summary-done' });
@@ -486,6 +724,7 @@ export class FakeTimeView extends ItemView {
             cls: 'ft-summary-score ft-mix-pill',
             text: ttf('Score {score}', { score: summary.score.toFixed(1) }),
         });
+        this.live.summaryScore = mixPill;
         if (summary.mixedColor) {
             mixPill.setCssStyles({ backgroundColor: summary.mixedColor });
             mixPill.setCssStyles({ color: contrastTextColor(summary.mixedColor) });
@@ -649,7 +888,10 @@ export class FakeTimeView extends ItemView {
         const panel = side.createDiv({ cls: `ft-quadrant ft-q-${quadrant}` });
         panel.setAttr('data-quadrant', quadrant);
         panel.setCssProps({ '--ft-qcolor': color });
-        const blocks = this.plugin.state.pool.filter((block) => block.quadrant === quadrant);
+        const blocks = this.plugin.state.pool
+            .filter((block) => block.quadrant === quadrant)
+            .slice()
+            .sort((a, b) => effectiveBlockWeight(b, settings) - effectiveBlockWeight(a, settings));
         const head = panel.createDiv({ cls: 'ft-quadrant-head' });
         const dot = head.createSpan({ cls: 'ft-dot' });
         dot.setCssStyles({ backgroundColor: color });
@@ -675,12 +917,74 @@ export class FakeTimeView extends ItemView {
             }
         }
 
-        const presets = settings.presets.filter((preset) => (preset.quadrant ?? 'q1') === quadrant);
+        const presets = settings.presets
+            .filter((preset) => (preset.quadrant ?? 'q1') === quadrant)
+            .slice()
+            .sort((a, b) => {
+                const wa = isTaskWeight(a.weight) ? a.weight : (settings.scores[a.quadrant] ?? 0.5);
+                const wb = isTaskWeight(b.weight) ? b.weight : (settings.scores[b.quadrant] ?? 0.5);
+                return wb - wa;
+            });
         if (presets.length > 0) {
             const shelf = bodyRow.createDiv({ cls: 'ft-preset-shelf' });
             for (const preset of presets) {
                 this.renderShelfPreset(shelf, preset, quadrant, settings);
             }
+            shelf.addEventListener('dragover', (event) => {
+                if (this.dragState?.kind !== 'preset' || this.dragState.quadrant !== quadrant) return;
+                event.preventDefault();
+                event.stopPropagation();
+                if (event.dataTransfer) event.dataTransfer.dropEffect = 'move';
+                shelf.addClass('is-drop-target');
+                for (const pill of Array.from(shelf.querySelectorAll('.is-drop-before, .is-drop-after'))) {
+                    pill.removeClass('is-drop-before');
+                    pill.removeClass('is-drop-after');
+                }
+                const pill = (event.target as HTMLElement | null)?.closest<HTMLElement>('.ft-shelf-preset') ?? null;
+                if (pill && shelf.contains(pill)) {
+                    const rect = pill.getBoundingClientRect();
+                    const horizontal = getComputedStyle(shelf).flexDirection.startsWith('row');
+                    const before = horizontal ? event.clientX < rect.left + rect.width / 2 : event.clientY < rect.top + rect.height / 2;
+                    pill.addClass(before ? 'is-drop-before' : 'is-drop-after');
+                }
+            });
+            shelf.addEventListener('dragleave', (event) => {
+                if (event.target === shelf) {
+                    shelf.removeClass('is-drop-target');
+                    for (const pill of Array.from(shelf.querySelectorAll('.is-drop-before, .is-drop-after'))) {
+                        pill.removeClass('is-drop-before');
+                        pill.removeClass('is-drop-after');
+                    }
+                }
+            });
+            shelf.addEventListener('drop', (event) => {
+                if (this.dragState?.kind !== 'preset' || this.dragState.quadrant !== quadrant) return;
+                event.preventDefault();
+                event.stopPropagation();
+                const drag = this.dragState;
+                let beforeId: string | null = null;
+                const pill = (event.target as HTMLElement | null)?.closest<HTMLElement>('.ft-shelf-preset') ?? null;
+                if (pill && shelf.contains(pill)) {
+                    const targetId = pill.getAttribute('data-preset-id');
+                    if (targetId && targetId !== drag.id) {
+                        const rect = pill.getBoundingClientRect();
+                        const horizontal = getComputedStyle(shelf).flexDirection.startsWith('row');
+                        const before = horizontal ? event.clientX < rect.left + rect.width / 2 : event.clientY < rect.top + rect.height / 2;
+                        if (before) {
+                            beforeId = targetId;
+                        } else {
+                            const pills = Array.from(shelf.querySelectorAll<HTMLElement>('.ft-shelf-preset'));
+                            const index = pills.indexOf(pill);
+                            beforeId = pills[index + 1]?.getAttribute('data-preset-id') ?? null;
+                        }
+                    } else if (targetId === drag.id) {
+                        this.clearDragState();
+                        return;
+                    }
+                }
+                this.clearDragState();
+                if (drag.id) void this.plugin.movePresetInQuadrant(drag.id, beforeId);
+            });
         }
 
         panel.addEventListener('dragover', (event) => {
@@ -727,9 +1031,95 @@ export class FakeTimeView extends ItemView {
                 void this.plugin.returnPlannedToPool(drag.id, quadrant);
             } else {
                 const preset = this.plugin.settings.presets.find((item) => item.id === drag.id);
-                if (preset) void this.plugin.addPresetBlock(preset, quadrant);
+                if (preset) void this.addPresetWithOverride(preset, quadrant);
             }
         });
+    }
+
+    private presetTipFor(preset: PresetBlock, quadrant: Quadrant): string {
+        const override = this.presetOverrides.get(preset.id);
+        if (override) {
+            return ttf('Temporary {minutes} min for the next add (default {default} min; restores after one use or 5 minutes unused). Left-click adds to {quadrant}, right-click sends to the tower.', {
+                minutes: override.minutes,
+                default: preset.minutes,
+                quadrant: quadrantLabel(quadrant),
+            });
+        }
+        return ttf('Click to add a numbered block to {quadrant} today (auto-numbers, compacts on delete); right-click to send directly to the tower; double-click for temporary minutes; drag to another quadrant or the tower', {
+            quadrant: quadrantLabel(quadrant),
+        });
+    }
+
+    private syncPresetOverrideDom(presetId: string): void {
+        const preset = this.plugin.settings.presets.find((item) => item.id === presetId);
+        if (!preset) return;
+        const quadrant = preset.quadrant ?? 'q1';
+        const override = this.presetOverrides.get(presetId);
+        for (const el of Array.from(this.contentEl.querySelectorAll<HTMLElement>(`.ft-shelf-preset[data-preset-id="${presetId}"]`))) {
+            el.toggleClass('is-temp-time', !!override);
+            const mins = el.querySelector<HTMLElement>('.ft-shelf-mins');
+            if (mins) mins.setText(override ? ttf('{minutes}m temp', { minutes: override.minutes }) : `${preset.minutes}m`);
+            el.setAttr('data-tip', this.presetTipFor(preset, quadrant));
+        }
+    }
+
+    private prunePresetOverrides(settings: Settings): void {
+        const ids = new Set(settings.presets.map((preset) => preset.id));
+        for (const id of Array.from(this.presetOverrides.keys())) {
+            if (!ids.has(id)) this.clearPresetOverride(id);
+        }
+    }
+
+    private clearPresetOverrideTimers(): void {
+        for (const entry of this.presetOverrides.values()) this.win().clearTimeout(entry.timer);
+        this.presetOverrides.clear();
+    }
+
+    private clearPresetOverride(presetId: string): void {
+        const entry = this.presetOverrides.get(presetId);
+        if (entry) this.win().clearTimeout(entry.timer);
+        this.presetOverrides.delete(presetId);
+        this.syncPresetOverrideDom(presetId);
+    }
+
+    private setPresetOverride(presetId: string, minutes: number): void {
+        const preset = this.plugin.settings.presets.find((item) => item.id === presetId);
+        if (!preset) return;
+        const existing = this.presetOverrides.get(presetId);
+        if (existing) this.win().clearTimeout(existing.timer);
+        const timer = this.win().setTimeout(() => {
+            this.presetOverrides.delete(presetId);
+            this.syncPresetOverrideDom(presetId);
+        }, 5 * 60 * 1000);
+        this.presetOverrides.set(presetId, { minutes: Math.min(1440, Math.max(1, Math.round(minutes))), timer });
+        this.syncPresetOverrideDom(presetId);
+    }
+
+    private consumePresetOverride(preset: PresetBlock): number {
+        const override = this.presetOverrides.get(preset.id);
+        if (!override) return preset.minutes;
+        this.clearPresetOverride(preset.id);
+        return override.minutes;
+    }
+
+    private openPresetTempModal(preset: PresetBlock): void {
+        new PresetTempTimeModal(
+            this.app,
+            this.plugin,
+            preset.id,
+            (minutes) => { this.setPresetOverride(preset.id, minutes); },
+            () => { this.clearPresetOverride(preset.id); },
+        ).open();
+    }
+
+    private async addPresetWithOverride(preset: PresetBlock, quadrant: Quadrant): Promise<void> {
+        const minutes = this.consumePresetOverride(preset);
+        await this.plugin.addPresetBlock(preset, quadrant, minutes);
+    }
+
+    private async addPresetToTowerWithOverride(preset: PresetBlock, position?: number): Promise<void> {
+        const minutes = this.consumePresetOverride(preset);
+        await this.plugin.addPresetToTower(preset, position, minutes);
     }
 
     private renderShelfPreset(
@@ -740,29 +1130,61 @@ export class FakeTimeView extends ItemView {
     ): void {
         const color = quadrantColor(settings, quadrant);
         const mini = shelf.createEl('button', { cls: 'ft-shelf-preset' });
+        mini.setAttr('data-preset-id', preset.id);
         mini.setAttr('draggable', 'true');
         mini.draggable = true;
         mini.setCssStyles({ borderLeftColor: color });
         mini.setCssProps({ '--ft-qcolor': color });
-        const presetTip = ttf('Click to add a numbered block to {quadrant} today (auto-numbers, compacts on delete); drag to another quadrant or the tower', {
-            quadrant: quadrantLabel(quadrant),
-        });
-        mini.setAttr('data-tip', presetTip);
+        mini.setAttr('data-tip', this.presetTipFor(preset, quadrant));
+        const override = this.presetOverrides.get(preset.id);
+        if (override) mini.addClass('is-temp-time');
         mini.createSpan({ cls: 'ft-shelf-title', text: preset.title });
-        mini.createSpan({ cls: 'ft-shelf-mins', text: `${preset.minutes}m` });
-        mini.addEventListener('click', () => {
-            void this.plugin.addPresetBlock(preset, quadrant);
+        mini.createSpan({
+            cls: 'ft-shelf-mins',
+            text: override ? ttf('{minutes}m temp', { minutes: override.minutes }) : `${preset.minutes}m`,
+        });
+        let clickTimer: number | null = null;
+        const cancelPendingClick = (): void => {
+            if (clickTimer !== null) {
+                this.win().clearTimeout(clickTimer);
+                clickTimer = null;
+            }
+        };
+        mini.addEventListener('click', (event) => {
+            if (event.detail > 1) {
+                cancelPendingClick();
+                return;
+            }
+            cancelPendingClick();
+            clickTimer = this.win().setTimeout(() => {
+                clickTimer = null;
+                void this.addPresetWithOverride(preset, quadrant);
+            }, 300);
+        });
+        mini.addEventListener('dblclick', (event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            cancelPendingClick();
+            this.openPresetTempModal(preset);
+        });
+        mini.addEventListener('contextmenu', (event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            cancelPendingClick();
+            void this.addPresetToTowerWithOverride(preset);
         });
         mini.addEventListener('dragstart', (event) => {
+            cancelPendingClick();
             this.dragState = { kind: 'preset', id: preset.id, quadrant };
             if (event.dataTransfer) {
                 event.dataTransfer.setData('text/plain', preset.id);
-                event.dataTransfer.effectAllowed = 'copy';
+                event.dataTransfer.effectAllowed = 'copyMove';
             }
             mini.addClass('is-dragging');
             this.contentEl.addClass('is-dragging-active');
         });
         mini.addEventListener('dragend', () => {
+            cancelPendingClick();
             mini.removeClass('is-dragging');
             this.clearDragState();
         });
@@ -774,7 +1196,9 @@ export class FakeTimeView extends ItemView {
         settings: Settings,
         schedule: Schedule,
     ): void {
-        const color = quadrantColor(settings, block.quadrant);
+        const baseColor = quadrantColor(settings, block.quadrant);
+        const weight = effectiveBlockWeight(block, settings);
+        const color = weightTintColor(baseColor, weight);
         const card = container.createDiv({ cls: 'ft-pool-card' });
         card.setAttr('data-id', block.id);
         card.setAttr('draggable', 'true');
@@ -843,12 +1267,29 @@ export class FakeTimeView extends ItemView {
         this.iconButton(actions, 'ft-pool-edit', 'pencil', tt('Edit'), () => {
             new AddBlockModal(this.app, this.plugin, { mode: 'edit-pool', targetId: block.id }).open();
         });
+        if (block.quadrant === 'q2' || block.quadrant === 'q3') {
+            const eligible = canAddParallelWatch(this.plugin.state, block.quadrant);
+            const parallelBtn = this.iconButton(
+                actions,
+                'ft-pool-parallel',
+                'clock',
+                eligible ? tt('Join parallel watch') : this.parallelUnavailableTip(block.quadrant),
+                () => { void this.plugin.addPoolToParallel(block.id); },
+            );
+            parallelBtn.disabled = !eligible;
+        }
         this.iconButton(actions, 'ft-pool-delete', 'trash-2', tt('Delete'), () => {
             void this.plugin.removePoolBlock(block.id);
         });
 
         card.addEventListener('dblclick', () => {
             new AddBlockModal(this.app, this.plugin, { mode: 'edit-pool', targetId: block.id }).open();
+        });
+        card.addEventListener('contextmenu', (event) => {
+            if ((event.target as HTMLElement | null)?.closest('button')) return;
+            event.preventDefault();
+            event.stopPropagation();
+            void this.plugin.schedulePoolBlock(block.id);
         });
         card.addEventListener('dragstart', (event) => {
             this.dragState = { kind: 'pool', id: block.id };
@@ -906,6 +1347,16 @@ export class FakeTimeView extends ItemView {
             this.scrollToNow(true);
         });
 
+        const emergencyBar = column.createDiv({ cls: 'ft-emergency-bar' });
+        const urgentButton = emergencyBar.createEl('button', {
+            cls: 'ft-btn ft-btn-urgent ft-tower-urgent',
+            text: tt('Urgent placeholder'),
+            attr: {
+                'data-tip': tt('Start urgent placeholder immediately: pauses the current block, times open-ended with no title, and asks for title + category when you finish (right-click blank tower space also works)'),
+            },
+        });
+        urgentButton.addEventListener('click', () => { void this.plugin.startUrgentPlaceholder(); });
+
         const dayStartMs = startOfLocalDay(now);
         const dayEndMs = nextLocalMidnight(now);
         let bottomMs: number;
@@ -935,6 +1386,12 @@ export class FakeTimeView extends ItemView {
         const tower = scroll.createDiv({ cls: 'ft-tower' });
         this.towerEl = tower;
         tower.setCssStyles({ height: `${Math.round(totalHeight)}px` });
+        tower.addEventListener('contextmenu', (event) => {
+            const target = event.target as HTMLElement | null;
+            if (target?.closest('.ft-block')) return;
+            event.preventDefault();
+            void this.plugin.startUrgentPlaceholder();
+        });
 
         // Half-hour UTC steps with local-minute checks handle 23h/25h DST days accurately.
         const firstStep = Math.floor(bottomMs / (30 * 60 * 1000)) * 30 * 60 * 1000;
@@ -967,6 +1424,7 @@ export class FakeTimeView extends ItemView {
         for (const block of this.plugin.state.tower) {
             this.renderTowerBlock(tower, block, schedule, summary, settings);
         }
+        this.renderChainOverlays(tower, schedule, settings);
         const flag = tower.createDiv({ cls: 'ft-flag' });
         this.live.flag = flag;
 
@@ -1012,9 +1470,10 @@ export class FakeTimeView extends ItemView {
         const standard = standardTargetScore(settings);
         const meter = towerBody.createDiv({ cls: 'ft-meter' });
         meter.setAttr('data-tip', standard > 0
-            ? ttf('Standard height: {hours}h of {quadrant} = {score} points', {
+            ? ttf('24h standard: {hours}h of {quadrant} + {dailyHours}h daily = {score} points', {
                 hours: settings.standardHours,
                 quadrant: quadrantLabel('q2'),
+                dailyHours: Math.max(0, 24 - settings.standardHours),
                 score: Math.round(standard),
             })
             : tt('Standard target disabled (Important, not urgent score is 0)'));
@@ -1158,7 +1617,7 @@ export class FakeTimeView extends ItemView {
         }
         if (drag.kind === 'preset') {
             const preset = this.plugin.settings.presets.find((item) => item.id === drag.id);
-            if (preset) void this.plugin.addPresetToTower(preset, info.position);
+            if (preset) void this.addPresetToTowerWithOverride(preset, info.position);
             return;
         }
         // Reorder an already reserved block; self-drop is a no-op.
@@ -1196,7 +1655,20 @@ export class FakeTimeView extends ItemView {
         const timing = schedule.timings[block.id];
         const isBreak = block.kind !== 'focus';
         const status = block.status;
-        const color = isBreak ? BREAK_COLOR : quadrantColor(settings, block.quadrant);
+        const isOpenEnded = block.openEnded === true && status === 'current';
+        const isParallelHandling = isOpenEnded && !!block.parallelWatchId;
+        const isParallelDone = status === 'done' && block.parallel === true;
+        const isPending = block.pendingClassify === true && status === 'done';
+        const isDaily = block.daily === true && status === 'done';
+        const focusWeight = block.kind === 'focus' && block.quadrant ? effectiveBlockWeight(block, settings) : 1;
+        const weightColor = block.kind === 'focus' && block.quadrant
+            ? weightTintColor(quadrantColor(settings, block.quadrant), focusWeight)
+            : BREAK_COLOR;
+        const color = isPending || (isOpenEnded && !isParallelHandling)
+            ? URGENT_COLOR
+            : isDaily
+                ? DAILY_COLOR
+                : isBreak ? BREAK_COLOR : weightColor;
         const now = this.timelineNowMs;
         const start = timing?.start ?? now;
         const end = timing?.end ?? now;
@@ -1210,18 +1682,24 @@ export class FakeTimeView extends ItemView {
         el.setAttr('tabindex', '0');
         el.setAttr('role', 'button');
         el.setAttr('aria-pressed', String(this.selectedId === block.id));
-        const showPlannedTime = status === 'planned' && settings.showPlannedTimes && !!timing;
+        const showPlannedTime = status === 'planned' && !!timing;
         if (showPlannedTime) el.addClass('has-planned-time');
+        if (isOpenEnded) el.addClass('is-open-ended');
+        if (isParallelHandling) el.addClass('is-parallel-handling');
+        if (isParallelDone) el.addClass('is-parallel-segment');
+        if (block.parentChainId) el.addClass('is-comb-tooth');
+        if (isPending) el.addClass('is-pending-classify');
+        if (isDaily) el.addClass('is-daily');
         setAccessibleName(
             el,
             showPlannedTime && timing
                 ? `${blockLabel(block)} ${clockRangeText(timing.start, timing.end)}`
                 : blockLabel(block),
         );
-        if (!isBreak) el.addClass(`ft-quadrant-${quadrantOf(block)}`);
+        if (!isBreak && !isPending && !isDaily && (!isOpenEnded || isParallelHandling)) el.addClass(`ft-quadrant-${quadrantOf(block)}`);
         if (isBreak) el.addClass('ft-break');
         if (this.selectedId === block.id) el.addClass('is-selected');
-        this.applyBlockSize(el, contentHeight, isBreak, showPlannedTime);
+        this.applyBlockSize(el, contentHeight, isBreak, showPlannedTime || isOpenEnded || isPending);
         el.setCssStyles({ top: `${Math.round(top)}px` });
         el.setCssProps({ '--ft-block-color': color });
 
@@ -1231,8 +1709,16 @@ export class FakeTimeView extends ItemView {
 
         if (status === 'planned') el.draggable = true;
         if (status === 'done') {
-            if (isBreak) {
+            if (isPending) {
+                el.setCssStyles({
+                    borderColor: URGENT_COLOR,
+                    backgroundColor: hexToRgba(URGENT_COLOR, 0.18),
+                    borderLeft: `4px dashed ${URGENT_COLOR}`,
+                });
+            } else if (isBreak) {
                 el.addClass('ft-done-break');
+            } else if (isDaily) {
+                el.setCssStyles({ backgroundColor: DAILY_COLOR, color: contrastTextColor(DAILY_COLOR) });
             } else {
                 const doneColor = settings.doneColorMode === 'quadrant' ? color : (summary.mixedColor ?? '#9aa0a6');
                 el.setCssStyles({ backgroundColor: doneColor, color: contrastTextColor(doneColor) });
@@ -1252,7 +1738,7 @@ export class FakeTimeView extends ItemView {
         }
 
         let progressEl: HTMLElement | undefined;
-        if (status === 'current') {
+        if (status === 'current' && !isOpenEnded) {
             progressEl = el.createDiv({ cls: 'ft-block-progress' });
             progressEl.setCssStyles({
                 backgroundColor: hexToRgba(color, 0.45),
@@ -1277,17 +1763,16 @@ export class FakeTimeView extends ItemView {
             this.live.currentBlockTimer = timerEl;
         } else if (status === 'planned') {
             timerEl = badge.createSpan({ cls: 'ft-block-duration', text: ttf('Planned {duration}', { duration: formatShortDuration(block.plannedSec) }) });
-            if (settings.showPlannedTimes) {
-                timeEl = badge.createSpan({
-                    cls: 'ft-block-time',
-                    text: timing ? clockRangeText(timing.start, timing.end) : '',
-                });
-            }
+            timeEl = badge.createSpan({
+                cls: 'ft-block-time',
+                text: timing ? clockRangeText(timing.start, timing.end) : '',
+            });
         } else if (status === 'done') {
             badge.createSpan({
                 cls: 'ft-block-badge-text',
                 text: ttf('Actual {duration}', { duration: formatShortDuration(block.actualSec ?? 0) }),
             });
+            if (isParallelDone) badge.createSpan({ cls: 'ft-block-parallel-tag', text: tt('Parallel') });
             const done = el.createDiv({ cls: 'ft-block-meta' });
             if (block.startedAt !== undefined && block.endedAt !== undefined) {
                 done.setText(clockRangeText(block.startedAt, block.endedAt));
@@ -1296,7 +1781,11 @@ export class FakeTimeView extends ItemView {
 
         if (status === 'current' || status === 'planned') {
             metaEl = el.createDiv({ cls: 'ft-block-meta' });
-            if (isBreak) metaEl.setText(tt('Break'));
+            if (isOpenEnded) {
+                metaEl.setText(isParallelHandling
+                    ? tt('Parallel handling — returns to the urgent task when done')
+                    : tt('Open-ended urgent timing — finish and classify'));
+            } else if (isBreak) metaEl.setText(tt('Break'));
             else if (hasShadow) {
                 metaEl.setText(ttf('Shadow: {done} done, {left} left', {
                     done: formatShortDuration(priorDone),
@@ -1331,7 +1820,7 @@ export class FakeTimeView extends ItemView {
             this.selectBlock(block.id === this.selectedId ? null : block.id);
         });
 
-        if (status === 'current') {
+        if (status === 'current' && !isOpenEnded) {
             const actions = el.createDiv({ cls: 'ft-block-actions ft-current-actions' });
             this.iconButton(actions, 'ft-block-pause', 'pause',
                 isBreak ? tt('End break now (remaining break time is not kept)') : tt('Pause (remainder stays first on the tower)'),
@@ -1342,7 +1831,28 @@ export class FakeTimeView extends ItemView {
             });
         }
 
+        if (isPending) {
+            el.addEventListener('dblclick', (event) => {
+                event.preventDefault();
+                event.stopPropagation();
+                new UrgentClassifyModal(this.app, this.plugin, block.id, false).open();
+            });
+        } else if (status === 'done') {
+            el.addEventListener('dblclick', (event) => {
+                event.preventDefault();
+                event.stopPropagation();
+                if (isBreak) new EditBreakModal(this.app, this.plugin, block.id).open();
+                else new AddBlockModal(this.app, this.plugin, { mode: 'edit-done', targetId: block.id }).open();
+            });
+        }
+
         if (status === 'planned') {
+            el.addEventListener('contextmenu', (event) => {
+                event.preventDefault();
+                event.stopPropagation();
+                if (isBreak) void this.plugin.removePlannedBlock(block.id);
+                else void this.plugin.returnPlannedWithUndo(block.id);
+            });
             el.addEventListener('dragstart', (event) => {
                 this.dragState = { kind: 'planned', id: block.id };
                 if (event.dataTransfer) {
@@ -1370,6 +1880,17 @@ export class FakeTimeView extends ItemView {
                 if (isBreak) new EditBreakModal(this.app, this.plugin, block.id).open();
                 else new AddBlockModal(this.app, this.plugin, { mode: 'edit-planned', targetId: block.id }).open();
             });
+            if (!isBreak && (block.quadrant === 'q2' || block.quadrant === 'q3')) {
+                const eligible = canAddParallelWatch(this.plugin.state, block.quadrant);
+                const parallelBtn = this.iconButton(
+                    actions,
+                    'ft-block-parallel',
+                    'clock',
+                    eligible ? tt('Join parallel watch') : this.parallelUnavailableTip(block.quadrant),
+                    () => { void this.plugin.addPlannedToParallel(block.id); },
+                );
+                parallelBtn.disabled = !eligible;
+            }
             this.iconButton(actions, 'ft-block-up', 'arrow-up', tt('Later in time (move up the timeline)'), () => {
                 void this.plugin.movePlanned(block.id, 1);
             });
@@ -1396,6 +1917,21 @@ export class FakeTimeView extends ItemView {
     private renderCurrentBlockState(schedule: Schedule): void {
         const current = schedule.current;
         if (!current) return;
+        if (current.block.openEnded) {
+            const openText = formatTimer(current.elapsedSec);
+            if (this.live.currentTimer) this.live.currentTimer.setText(openText);
+            if (this.live.currentBlockTimer) this.live.currentBlockTimer.setText(openText);
+            this.live.currentBlockEl?.removeClass('is-overtime');
+            this.live.currentStatus?.removeClass('is-overtime');
+            if (current.block.parallelWatchId) {
+                if (this.live.currentMeta) this.live.currentMeta.setText(tt('Parallel handling in progress'));
+                if (this.live.currentBlockMeta) this.live.currentBlockMeta.setText(tt('Parallel handling — returns to the urgent task when done'));
+            } else {
+                if (this.live.currentMeta) this.live.currentMeta.setText(tt('Open-ended urgent timing'));
+                if (this.live.currentBlockMeta) this.live.currentBlockMeta.setText(tt('Open-ended urgent timing — finish and classify'));
+            }
+            return;
+        }
         const fullText = `${formatTimer(current.elapsedSec)} / ${formatTimer(current.plannedSec)}`;
         if (this.live.currentTimer) this.live.currentTimer.setText(fullText);
         if (this.live.currentBlockTimer) this.live.currentBlockTimer.setText(fullText);
@@ -1423,16 +1959,26 @@ export class FakeTimeView extends ItemView {
         const now = Date.now();
         this.timelineNowMs = now;
         const schedule = computeSchedule(state.tower, now);
-        const summary = summarizeDoneBlocks(state.tower, settings);
+        const summary = summarizeDoneBlocks(state.tower, settings, elapsedDaySec(now));
 
         if (this.live.summaryDone) {
             this.live.summaryDone.setText(ttf('Done {duration}', { duration: formatShortDuration(summary.focusSec) }));
+        }
+        if (this.live.summaryScore) {
+            this.live.summaryScore.setText(ttf('Score {score}', { score: summary.score.toFixed(1) }));
+            if (summary.mixedColor) {
+                this.live.summaryScore.removeClass('is-empty');
+                this.live.summaryScore.setCssStyles({ backgroundColor: summary.mixedColor, color: contrastTextColor(summary.mixedColor) });
+            } else {
+                this.live.summaryScore.addClass('is-empty');
+                this.live.summaryScore.setCssStyles({ backgroundColor: '', color: '' });
+            }
         }
         const finishText = schedule.finishAt
             ? ttf('Estimated finish {time}', { time: formatClock(schedule.finishAt) })
             : tt('No reserved time yet');
         if (this.live.summaryFinish) this.live.summaryFinish.setText(finishText);
-        const overtimeNow = (schedule.current?.overtimeSec ?? 0) > 0;
+        const overtimeNow = (schedule.current && !schedule.current.block.openEnded ? schedule.current.overtimeSec : 0) > 0;
         this.live.overtimeActions?.toggleClass('is-visible', overtimeNow);
         this.live.overtimeActions?.parentElement?.toggleClass('is-overtime', overtimeNow);
         if (this.live.flag) {
@@ -1454,6 +2000,8 @@ export class FakeTimeView extends ItemView {
         this.live.nowLabel?.setText(formatClock(now));
 
         this.renderCurrentBlockState(schedule);
+        this.updateParallelStripLive();
+        if (this.towerEl) this.renderChainOverlays(this.towerEl, schedule, settings);
 
         if (this.live.prevNav) this.live.prevNav.disabled = !this.hasPlannedInDirection('prev');
         if (this.live.nextNav) this.live.nextNav.disabled = !this.hasPlannedInDirection('next');
@@ -1468,7 +2016,7 @@ export class FakeTimeView extends ItemView {
                 if (refs.blockEl.style.top !== topStr) refs.blockEl.setCssStyles({ top: topStr });
                 if (block.status === 'current') {
                     const contentHeight = Math.max(0, ((timing.end - timing.start) / 60000) * this.pxPerMin());
-                    this.applyBlockSize(refs.blockEl, contentHeight, block.kind !== 'focus');
+                    this.applyBlockSize(refs.blockEl, contentHeight, block.kind !== 'focus', block.openEnded === true);
                 }
             }
             if (block.status === 'planned' && refs.timeEl && timing) {
@@ -1492,8 +2040,43 @@ export class FakeTimeView extends ItemView {
     private buildBlockDetailText(block: TowerBlock, schedule: Schedule, settings: Settings): string[] {
         const isBreak = block.kind !== 'focus';
         const timing = schedule.timings[block.id];
+        if (block.openEnded && block.status === 'current' && schedule.current) {
+            if (block.parallelWatchId) {
+                return [
+                    blockLabel(block),
+                    ttf('Elapsed {time}', { time: formatTimer(schedule.current.elapsedSec) }),
+                    tt('Parallel handling — returns to the urgent task when done'),
+                ];
+            }
+            return [
+                tt('Urgent placeholder'),
+                ttf('Elapsed {time}', { time: formatTimer(schedule.current.elapsedSec) }),
+                tt('Open-ended urgent timing — finish and classify'),
+            ];
+        }
+        if (block.pendingClassify) {
+            return [
+                tt('Pending classification'),
+                ttf('Actual {duration}', { duration: formatShortDuration(block.actualSec ?? 0) }),
+                ...(block.startedAt !== undefined && block.endedAt !== undefined
+                    ? [clockRangeText(block.startedAt, block.endedAt)]
+                    : []),
+                tt('Double-click to fill title and category'),
+            ];
+        }
+        if (block.daily) {
+            return [
+                tt('Daily'),
+                ttf('Actual {duration}', { duration: formatShortDuration(block.actualSec ?? 0) }),
+                ...(block.startedAt !== undefined && block.endedAt !== undefined
+                    ? [clockRangeText(block.startedAt, block.endedAt)]
+                    : []),
+                tt('Included in the automatic daily bucket'),
+            ];
+        }
         const parts: string[] = [];
         if (!isBreak) parts.push(quadrantLabel(quadrantOf(block)));
+        if (block.status === 'done' && block.parallel) parts.push(tt('Parallel'));
         if (block.status === 'done') {
             parts.push(ttf('Actual {duration}', { duration: formatShortDuration(block.actualSec ?? 0) }));
             if (block.startedAt !== undefined && block.endedAt !== undefined) {
@@ -1554,18 +2137,33 @@ export class FakeTimeView extends ItemView {
             block.plannedSec,
             block.doneSec ?? 0,
             block.noteLink ?? '',
+            block.openEnded ? 'open' : '',
+            block.parallelWatchId ?? '',
+            block.parallel ? 'parallel' : '',
+            block.pendingClassify ? 'pending' : '',
+            block.daily ? 'daily' : '',
+            block.actualSec ?? '',
         ].join('|');
         if (key !== this.detailStructureKey) {
             el.empty();
             this.detailStructureKey = key;
             const isBreak = block.kind !== 'focus';
-            const color = isBreak ? BREAK_COLOR : quadrantColor(settings, block.quadrant);
+            const color = block.pendingClassify || (block.openEnded && !block.parallelWatchId)
+                ? URGENT_COLOR
+                : block.daily
+                    ? DAILY_COLOR
+                    : isBreak ? BREAK_COLOR : quadrantColor(settings, block.quadrant);
             const dot = el.createSpan({ cls: 'ft-dot' });
             dot.setCssStyles({ backgroundColor: color });
             el.createSpan({ cls: 'ft-detail-title', text: blockLabel(block) });
             this.detailTextEl = el.createSpan({ cls: 'ft-detail-text' });
 
             const actions = el.createSpan({ cls: 'ft-detail-actions' });
+            if (block.pendingClassify) {
+                this.iconButton(actions, 'ft-detail-classify', 'pencil', tt('Classify urgent placeholder'), () => {
+                    new UrgentClassifyModal(this.app, this.plugin, block.id, false).open();
+                });
+            }
             if (block.status === 'planned') {
                 this.iconButton(actions, 'ft-detail-start', 'play', tt('Start'), () => {
                     void this.plugin.startTowerBlock(block.id);
@@ -1602,7 +2200,7 @@ export class FakeTimeView extends ItemView {
             q3: quadrantLabel('q3'),
             q4: quadrantLabel('q4'),
         };
-        const summary = summarizeDoneBlocks(this.plugin.state.tower, this.plugin.settings);
+        const summary = summarizeDoneBlocks(this.plugin.state.tower, this.plugin.settings, elapsedDaySec(Date.now()));
         const markdown = exportStateToMarkdown(this.plugin.state, {
             quadrantLabels: labels,
             breakLabels: { short: tt('Short break'), long: tt('Long break') },
@@ -1773,11 +2371,43 @@ export class FakeTimeView extends ItemView {
         const isBreak = liveBlock.kind !== 'focus';
         const timing = schedule.timings[liveBlock.id];
         const lines: string[] = [];
+        if (liveBlock.openEnded && liveBlock.status === 'current') {
+            if (liveBlock.parallelWatchId) {
+                lines.push(blockLabel(liveBlock));
+                if (schedule.current) lines.push(ttf('Elapsed {time}', { time: formatTimer(schedule.current.elapsedSec) }));
+                lines.push(tt('Parallel handling — returns to the urgent task when done'));
+                return lines;
+            }
+            lines.push(tt('Urgent placeholder'));
+            if (schedule.current) lines.push(ttf('Elapsed {time}', { time: formatTimer(schedule.current.elapsedSec) }));
+            lines.push(tt('Open-ended urgent timing — finish and classify'));
+            return lines;
+        }
+        if (liveBlock.pendingClassify) {
+            lines.push(tt('Pending classification'));
+            lines.push(ttf('Actual {duration}', { duration: formatShortDuration(liveBlock.actualSec ?? 0) }));
+            if (liveBlock.startedAt !== undefined && liveBlock.endedAt !== undefined) {
+                lines.push(clockRangeText(liveBlock.startedAt, liveBlock.endedAt));
+            }
+            lines.push(tt('Double-click to fill title and category'));
+            return lines;
+        }
+        if (liveBlock.daily) {
+            lines.push(blockLabel(liveBlock));
+            lines.push(tt('Daily'));
+            lines.push(ttf('Actual {duration}', { duration: formatShortDuration(liveBlock.actualSec ?? 0) }));
+            if (liveBlock.startedAt !== undefined && liveBlock.endedAt !== undefined) {
+                lines.push(clockRangeText(liveBlock.startedAt, liveBlock.endedAt));
+            }
+            lines.push(tt('Included in the automatic daily bucket'));
+            return lines;
+        }
         if (isBreak) {
             lines.push(liveBlock.kind === 'shortBreak' ? tt('Short break') : tt('Long break'));
         } else {
             lines.push(liveBlock.title === 'Untitled' ? tt('Untitled') : liveBlock.title);
             lines.push(quadrantLabel(quadrantOf(liveBlock)));
+            if (liveBlock.parallel) lines.push(tt('Parallel'));
         }
         if (liveBlock.status === 'done') {
             lines.push(ttf('Actual {duration}', { duration: formatShortDuration(liveBlock.actualSec ?? 0) }));

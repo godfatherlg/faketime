@@ -3,20 +3,87 @@ import { QUADRANTS, type PoolBlock, type Quadrant, type Settings, type TowerBloc
 export const DEFAULT_COLORS: Record<Quadrant, string> = {
     q1: '#d64545',
     q2: '#e09a3e',
-    q3: '#7b7fd4',
+    q3: '#3f9d6b',
     q4: '#8c9ba8',
 };
 
 export const DEFAULT_STANDARD_HOURS = 8;
 export const BREAK_COLOR = '#6b8f9e';
+export const DAILY_COLOR = '#a38f77';
+export const URGENT_COLOR = '#b45309';
+export const DEFAULT_DAILY_SCORE = 0.3;
+export const OVERTIME_PROMPT_THRESHOLD_SEC = 60;
 
-/** Score per focused minute: important+urgent 1.0, important 0.9, urgent 0.4, neither 0.1. */
+/** Default midpoint weights for the five equal 0.20 bands. */
 export const DEFAULT_SCORES: Record<Quadrant, number> = {
-    q1: 1.0,
-    q2: 0.9,
-    q3: 0.4,
+    q1: 0.9,
+    q2: 0.7,
+    q3: 0.5,
     q4: 0.1,
 };
+
+export interface WeightBand {
+    min: number;
+    max: number;
+    default: number;
+}
+
+export const TASK_WEIGHT_BANDS: Record<Quadrant, WeightBand> = {
+    q1: { min: 0.81, max: 1.0, default: 0.9 },
+    q2: { min: 0.61, max: 0.8, default: 0.7 },
+    q3: { min: 0.41, max: 0.6, default: 0.5 },
+    q4: { min: 0.0, max: 0.2, default: 0.1 },
+};
+
+/** Reserved score band for the fifth Daily category; task cards may not use it. */
+export const DAILY_WEIGHT_BAND: WeightBand = { min: 0.21, max: 0.4, default: 0.3 };
+
+function roundWeight(value: number): number {
+    return Math.round(value * 100) / 100;
+}
+
+export function isTaskWeight(value: unknown): value is number {
+    if (typeof value !== 'number' || !Number.isFinite(value)) return false;
+    const w = roundWeight(value);
+    if (w < 0 || w > 1) return false;
+    return !(w >= 0.21 && w <= 0.4);
+}
+
+export function weightToQuadrant(value: number): Quadrant | null {
+    if (!isTaskWeight(value)) return null;
+    const w = roundWeight(value);
+    if (w >= 0.81) return 'q1';
+    if (w >= 0.61) return 'q2';
+    if (w >= 0.41) return 'q3';
+    return 'q4';
+}
+
+export function defaultWeightFor(settings: Settings, quadrant: Quadrant): number {
+    const fromSettings = settings.scores[quadrant];
+    if (isTaskWeight(fromSettings) && weightToQuadrant(fromSettings) === quadrant) return roundWeight(fromSettings);
+    return TASK_WEIGHT_BANDS[quadrant].default;
+}
+
+export function effectiveBlockWeight(block: Pick<TowerBlock, 'weight' | 'quadrant'>, settings: Settings): number {
+    if (isTaskWeight(block.weight) && weightToQuadrant(block.weight) === block.quadrant) return roundWeight(block.weight);
+    const quadrant = block.quadrant ?? 'q1';
+    return defaultWeightFor(settings, quadrant);
+}
+
+/** Mix a quadrant theme color toward white for lower weights (higher = deeper/more saturated). */
+export function weightTintColor(baseColor: string, weight: number): string {
+    const match = /^#?([0-9a-f]{6})$/i.exec(baseColor);
+    if (!match) return baseColor;
+    const w = Math.min(1, Math.max(0, Number.isFinite(weight) ? weight : 0));
+    const factor = 0.25 + 0.75 * w;
+    const raw = match[1];
+    const out = [0, 2, 4].map((i) => {
+        const channel = parseInt(raw.slice(i, i + 2), 16);
+        const mixed = Math.round(255 + (channel - 255) * factor);
+        return mixed.toString(16).padStart(2, '0');
+    });
+    return `#${out.join('')}`;
+}
 
 const pad2 = (value: number): string => String(value).padStart(2, '0');
 
@@ -169,7 +236,13 @@ export function mixColors(entries: Array<{ color: string; weight: number }>): st
 export interface DaySummary {
     focusSec: number;
     breakSec: number;
-    /** Weighted meaningful minutes: sum(actual minutes * quadrant score). */
+    /** Task-weighted score only (excludes the fifth daily bucket). */
+    taskScore: number;
+    /** Fifth daily bucket seconds: elapsed day time not classified as a task. */
+    dailySec: number;
+    /** Weighted score contribution of the fifth daily bucket. */
+    dailyScore: number;
+    /** Total score including the fifth daily bucket. */
     score: number;
     quadrantSec: Record<Quadrant, number>;
     /** Weighted minutes per quadrant, the color-mix weights. */
@@ -181,15 +254,66 @@ function emptyQuadrantRecord(): Record<Quadrant, number> {
     return { q1: 0, q2: 0, q3: 0, q4: 0 };
 }
 
+function finalizeSummary(
+    quadrantSec: Record<Quadrant, number>,
+    quadrantWeight: Record<Quadrant, number>,
+    taskScore: number,
+    focusSec: number,
+    breakSec: number,
+    elapsedSec: number | undefined,
+    settings: Settings,
+): DaySummary {
+    const dailySec = typeof elapsedSec === 'number' && Number.isFinite(elapsedSec)
+        ? Math.max(0, elapsedSec - focusSec)
+        : 0;
+    const dailyWeight = settings.dailyScore ?? DEFAULT_DAILY_SCORE;
+    const dailyScore = (dailySec / 60) * dailyWeight;
+    const score = taskScore + dailyScore;
+    // Intentionally completed Q1–Q4 tasks only: Daily/unrecorded time never dilutes the mixed color.
+    const entries: Array<{ color: string; weight: number }> = [];
+    for (const q of QUADRANTS) {
+        if (quadrantWeight[q] > 0) entries.push({ color: settings.colors[q] ?? DEFAULT_COLORS[q], weight: quadrantWeight[q] });
+    }
+    return {
+        focusSec,
+        breakSec,
+        taskScore,
+        dailySec,
+        dailyScore,
+        score,
+        quadrantSec: { ...quadrantSec },
+        quadrantWeight: { ...quadrantWeight },
+        mixedColor: mixColors(entries),
+    };
+}
+
+function buildSummary(
+    quadrantSec: Record<Quadrant, number>,
+    focusSec: number,
+    breakSec: number,
+    elapsedSec: number | undefined,
+    settings: Settings,
+): DaySummary {
+    const quadrantWeight = emptyQuadrantRecord();
+    for (const q of QUADRANTS) {
+        const score = settings.scores[q] ?? 0;
+        quadrantWeight[q] = (Math.max(0, quadrantSec[q]) / 60) * score;
+    }
+    const taskScore = QUADRANTS.reduce((sum, q) => sum + quadrantWeight[q], 0);
+    return finalizeSummary(quadrantSec, quadrantWeight, taskScore, focusSec, breakSec, elapsedSec, settings);
+}
+
 /**
  * Completed blocks only: running/planned time never changes the day's score or
- * blended color, so ticking the clock every second costs nothing here.
+ * blended color. When `elapsedSec` is supplied, all elapsed time not assigned
+ * to task quadrants automatically becomes the fifth "daily" bucket.
  */
-export function summarizeDoneBlocks(blocks: TowerBlock[], settings: Settings): DaySummary {
+export function summarizeDoneBlocks(blocks: TowerBlock[], settings: Settings, elapsedSec?: number): DaySummary {
     const quadrantSec = emptyQuadrantRecord();
     const quadrantWeight = emptyQuadrantRecord();
     let focusSec = 0;
     let breakSec = 0;
+    let taskScore = 0;
     for (const block of blocks) {
         if (block.status !== 'done') continue;
         const actual = Math.max(0, block.actualSec ?? 0);
@@ -197,34 +321,60 @@ export function summarizeDoneBlocks(blocks: TowerBlock[], settings: Settings): D
             breakSec += actual;
             continue;
         }
+        if (block.pendingClassify || block.daily) continue;
         const quadrant = block.quadrant ?? 'q1';
-        const score = settings.scores[quadrant] ?? 0;
         focusSec += actual;
         quadrantSec[quadrant] += actual;
-        quadrantWeight[quadrant] += (actual / 60) * score;
+        const weightedMinutes = (actual / 60) * effectiveBlockWeight(block, settings);
+        quadrantWeight[quadrant] += weightedMinutes;
+        taskScore += weightedMinutes;
     }
-    const score = QUADRANTS.reduce((sum, q) => sum + quadrantWeight[q], 0);
-    const entries = QUADRANTS
-        .filter((q) => quadrantWeight[q] > 0)
-        .map((q) => ({ color: settings.colors[q] ?? DEFAULT_COLORS[q], weight: quadrantWeight[q] }));
-    return {
-        focusSec,
-        breakSec,
-        score,
-        quadrantSec,
-        quadrantWeight,
-        mixedColor: mixColors(entries),
-    };
+    return finalizeSummary(quadrantSec, quadrantWeight, taskScore, focusSec, breakSec, elapsedSec, settings);
+}
+
+/** Recompute a stored/pruned day summary from its aggregate fields (full 24h day). */
+export function summarizeRecordTotals(
+    record: { focusSec: number; breakSec: number; quadrantSec: Record<Quadrant, number> },
+    settings: Settings,
+): DaySummary {
+    return buildSummary(record.quadrantSec, Math.max(0, record.focusSec), Math.max(0, record.breakSec), 86400, settings);
+}
+
+/** Seconds elapsed since local midnight for the given timestamp. */
+export function elapsedDaySec(now: number): number {
+    const start = new Date(now);
+    start.setHours(0, 0, 0, 0);
+    return Math.max(0, Math.min(86400, (now - start.getTime()) / 1000));
 }
 
 /**
- * Standard daily height for comparison: `standardHours` of important but not
- * urgent work (the typical "8-hour workday" quadrant).
+ * Standard 24-hour target: `standardHours` of important-not-urgent work at the
+ * q2 weight plus the remaining hours of the day at the daily bucket weight.
  */
 export function standardTargetScore(settings: Settings): number {
     const q2 = settings.scores.q2 ?? DEFAULT_SCORES.q2;
     const hours = settings.standardHours > 0 ? settings.standardHours : DEFAULT_STANDARD_HOURS;
-    return hours * 60 * q2;
+    const dailyWeight = settings.dailyScore ?? DEFAULT_DAILY_SCORE;
+    return hours * 60 * q2 + Math.max(0, 24 - hours) * 60 * dailyWeight;
+}
+
+export interface OvertimeDurationInfo {
+    plannedSec: number;
+    elapsedSec: number;
+    maxMinutes: number;
+}
+
+/** Return overtime duration prompt info once a block is at least 1 minute over plan. */
+export function overtimeDurationInfo(block: TowerBlock, now: number): OvertimeDurationInfo | null {
+    if (block.status !== 'current' || block.openEnded) return null;
+    const elapsedSec = currentElapsedSec(block, now);
+    const plannedSec = Math.max(0, block.plannedSec);
+    if (elapsedSec - plannedSec < OVERTIME_PROMPT_THRESHOLD_SEC) return null;
+    return {
+        plannedSec,
+        elapsedSec,
+        maxMinutes: Math.max(1, Math.floor(elapsedSec / 60)),
+    };
 }
 
 export interface BlockTiming {
@@ -292,22 +442,36 @@ export function computeSchedule(tower: TowerBlock[], now: number): Schedule {
     const currentBlock = tower.find((block) => block.status === 'current');
     if (currentBlock) {
         const elapsedSec = currentElapsedSec(currentBlock, now);
-        const plannedSec = Math.max(0, currentBlock.plannedSec);
-        const remainingSec = Math.max(0, plannedSec - elapsedSec);
-        const overtimeSec = Math.max(0, elapsedSec - plannedSec);
-        const start = now - elapsedSec * 1000;
-        const end = remainingSec > 0 ? now + remainingSec * 1000 : now;
-        timings[currentBlock.id] = { start, end };
-        current = {
-            block: currentBlock,
-            elapsedSec,
-            plannedSec,
-            remainingSec,
-            overtimeSec,
-            progress: plannedSec > 0 ? Math.min(1, elapsedSec / plannedSec) : 1,
-        };
-        cursor = now + remainingSec * 1000;
-        totalRemainingSec += remainingSec;
+        if (currentBlock.openEnded) {
+            const start = currentBlock.runningSince ?? (now - elapsedSec * 1000);
+            timings[currentBlock.id] = { start, end: now };
+            current = {
+                block: currentBlock,
+                elapsedSec,
+                plannedSec: 0,
+                remainingSec: 0,
+                overtimeSec: 0,
+                progress: 0,
+            };
+            cursor = now;
+        } else {
+            const plannedSec = Math.max(0, currentBlock.plannedSec);
+            const remainingSec = Math.max(0, plannedSec - elapsedSec);
+            const overtimeSec = Math.max(0, elapsedSec - plannedSec);
+            const start = now - elapsedSec * 1000;
+            const end = remainingSec > 0 ? now + remainingSec * 1000 : now;
+            timings[currentBlock.id] = { start, end };
+            current = {
+                block: currentBlock,
+                elapsedSec,
+                plannedSec,
+                remainingSec,
+                overtimeSec,
+                progress: plannedSec > 0 ? Math.min(1, elapsedSec / plannedSec) : 1,
+            };
+            cursor = now + remainingSec * 1000;
+            totalRemainingSec += remainingSec;
+        }
     }
 
     let index = 0;

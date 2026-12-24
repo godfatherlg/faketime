@@ -7,7 +7,7 @@ import {
 } from 'obsidian';
 import type FakeTimePlugin from '../main';
 import { QUADRANTS } from './types';
-import { DEFAULT_COLORS, DEFAULT_SCORES } from './timing';
+import { DAILY_WEIGHT_BAND, DEFAULT_COLORS, DEFAULT_DAILY_SCORE, DEFAULT_SCORES, TASK_WEIGHT_BANDS } from './timing';
 import { quadrantLabel, tt, ttf } from './i18n';
 import { ImportDataModal } from './modals';
 
@@ -19,6 +19,7 @@ const NUMBER_LIMITS: Record<string, { min: number; max: number }> = {
     statsDays: { min: 1, max: 30 },
     autoFollowIntervalMin: { min: 1, max: 120 },
     notifyVolume: { min: 0, max: 100 },
+    parallelIntervalMin: { min: 1, max: 240 },
 };
 
 const BOOLEAN_KEYS = new Set([
@@ -29,7 +30,8 @@ const BOOLEAN_KEYS = new Set([
     'autoBreakAfterComplete',
     'sidebarView',
     'journalAutoSave',
-    'showPlannedTimes',
+    'autoStartNext',
+    'parallelReminderSound',
 ]);
 
 export class FakeTimeSettingTab extends PluginSettingTab {
@@ -82,6 +84,27 @@ export class FakeTimeSettingTab extends PluginSettingTab {
                         name: tt('Default new block minutes'),
                         control: { type: 'number', key: 'defaultFocusMin', min: 1, max: 1440, step: 1 },
                     },
+                    {
+                        name: tt('Auto-start the next reserved block after completing'),
+                        desc: tt('On by default. Applies when you explicitly complete a block (including overtime completion): the first reserved block starts immediately. Pausing never auto-starts; reaching the time limit never auto-completes.'),
+                        control: { type: 'toggle', key: 'autoStartNext' },
+                    },
+                ],
+            },
+            {
+                type: 'group',
+                heading: tt('Parallel watch'),
+                items: [
+                    {
+                        name: tt('Parallel watch reminder interval (minutes)'),
+                        desc: tt('Default interval for newly added watched tasks (default 10 minutes; each watched task can be changed later by double-clicking its chip or using its clock button). Q2 can hang on Q1 or Q3; Q3 can hang on Q1 only.'),
+                        control: { type: 'number', key: 'parallelIntervalMin', min: 1, max: 240, step: 1 },
+                    },
+                    {
+                        name: tt('Parallel watch reminder sound'),
+                        desc: tt('Play one reminder sound at each due/repeat point using the volume and tone below. Off = flash/red reminder only.'),
+                        control: { type: 'toggle', key: 'parallelReminderSound' },
+                    },
                 ],
             },
             {
@@ -105,38 +128,50 @@ export class FakeTimeSettingTab extends PluginSettingTab {
             {
                 type: 'group',
                 heading: tt('Quadrant scores'),
-                items: QUADRANTS.map((quadrant) => ({
-                    name: quadrantLabel(quadrant),
-                    desc: quadrant === 'q2'
-                        ? tt('Score is multiplied by actual focus minutes to get meaningful minutes and weights the blend. Setting Important, not urgent to 0 disables the standard-height target and streak.')
-                        : tt('Score is multiplied by actual focus minutes to get meaningful minutes; it also weights the blended color of finished blocks.'),
-                    render: (setting: Setting) => {
-                        setting.addText((text) => {
-                            text.inputEl.type = 'number';
-                            text.inputEl.min = '0';
-                            text.inputEl.max = '5';
-                            text.inputEl.step = '0.05';
-                            text.setValue(String(this.plugin.settings.scores[quadrant]));
-                            text.inputEl.addEventListener('change', () => {
-                                if (!text.inputEl.value.trim()) {
-                                    text.inputEl.value = String(this.plugin.settings.scores[quadrant]);
-                                    return;
-                                }
-                                const num = Number(text.inputEl.value);
-                                if (!Number.isFinite(num) || num < 0 || num > 5) {
-                                    new Notice(tt('Score must be a number between 0 and 5'));
-                                    text.inputEl.value = String(this.plugin.settings.scores[quadrant]);
-                                    return;
-                                }
-                                const next = Math.round(num * 100) / 100;
-                                text.inputEl.value = String(next);
-                                void this.plugin.updateSettings({
-                                    scores: { ...this.plugin.settings.scores, [quadrant]: next },
+                items: [
+                    ...QUADRANTS.map((quadrant) => {
+                        const band = TASK_WEIGHT_BANDS[quadrant];
+                        return {
+                            name: quadrantLabel(quadrant),
+                            desc: ttf('Default weight {weight} (allowed range {min}–{max}). Used as the default for new cards in this quadrant; each card can override its own weight and move between quadrants.', {
+                                weight: band.default.toFixed(2),
+                                min: band.min.toFixed(2),
+                                max: band.max.toFixed(2),
+                            }),
+                            render: (setting: Setting) => {
+                                setting.addText((text) => {
+                                    text.inputEl.type = 'number';
+                                    text.inputEl.min = String(band.min);
+                                    text.inputEl.max = String(band.max);
+                                    text.inputEl.step = '0.01';
+                                    text.setValue(String(this.plugin.settings.scores[quadrant]));
+                                    text.inputEl.addEventListener('change', () => {
+                                        if (!text.inputEl.value.trim()) {
+                                            text.inputEl.value = String(this.plugin.settings.scores[quadrant]);
+                                            return;
+                                        }
+                                        const num = Number(text.inputEl.value);
+                                        if (!Number.isFinite(num) || num < band.min - 1e-9 || num > band.max + 1e-9) {
+                                            new Notice(tt('Weight must be 0.00–0.20, 0.41–0.60, 0.61–0.80 or 0.81–1.00 (0.21–0.40 is reserved for Daily)'));
+                                            text.inputEl.value = String(this.plugin.settings.scores[quadrant]);
+                                            return;
+                                        }
+                                        const next = Math.round(num * 100) / 100;
+                                        text.inputEl.value = String(next);
+                                        void this.plugin.updateSettings({
+                                            scores: { ...this.plugin.settings.scores, [quadrant]: next },
+                                        });
+                                    });
                                 });
-                            });
-                        });
+                            },
+                        };
+                    }),
+                    {
+                        name: tt('Daily (fifth) weight'),
+                        desc: tt('Default 0.30 in the reserved band 0.21–0.40. Used only for the daily score and standard target; Daily never enters the task color blend.'),
+                        control: { type: 'number', key: 'dailyScore', min: 0.21, max: 0.4, step: 0.01 },
                     },
-                })),
+                ],
             },
             {
                 type: 'group',
@@ -144,7 +179,7 @@ export class FakeTimeSettingTab extends PluginSettingTab {
                 items: [
                     {
                         name: tt('Default quadrant colors and scores'),
-                        desc: tt('Restore the original quadrant palette and 1.0 / 0.9 / 0.4 / 0.1 scores.'),
+                        desc: tt('Restore the original quadrant palette and 1.0 / 0.8 / 0.5 / 0.1 scores plus daily 0.3.'),
                         action: () => { void this.restoreDefaults(); },
                     },
                 ],
@@ -159,7 +194,7 @@ export class FakeTimeSettingTab extends PluginSettingTab {
                     },
                     {
                         name: tt('Standard height hours'),
-                        desc: ttf('Standard height = this many hours of {quadrant} (its quadrant score × minutes).', { quadrant: quadrantLabel('q2') }),
+                        desc: ttf('24h standard score = this many hours of {quadrant} at its default weight + the remaining hours of the day at the daily weight (defaults: 8h × 0.7 + 16h × 0.3 = 624 points / 10.4 equivalent hours).', { quadrant: quadrantLabel('q2') }),
                         control: { type: 'number', key: 'standardHours', min: 1, max: 24, step: 0.5 },
                     },
                 ],
@@ -248,11 +283,6 @@ export class FakeTimeSettingTab extends PluginSettingTab {
                                 full: tt('Full 24 hours'),
                             },
                         },
-                    },
-                    {
-                        name: tt('Show estimated times on reserved blocks'),
-                        desc: tt('When enabled, every not-yet-done reserved block on the tower shows its estimated start–end clock times next to its title (with live updates while the clock runs). Off by default.'),
-                        control: { type: 'toggle', key: 'showPlannedTimes' },
                     },
                     {
                         name: tt('Color of finished blocks'),
@@ -357,6 +387,11 @@ export class FakeTimeSettingTab extends PluginSettingTab {
             next = value === 'full' ? 'full' : 'active';
         } else if (key === 'journalFolder') {
             next = typeof value === 'string' ? value.trim() : '';
+        } else if (key === 'dailyScore') {
+            if (value === '' || value === null || (typeof value === 'string' && !value.trim())) return;
+            const num = Number(value);
+            if (!Number.isFinite(num) || num < DAILY_WEIGHT_BAND.min || num > DAILY_WEIGHT_BAND.max) return;
+            next = Math.round(num * 100) / 100;
         } else if (key === 'standardHours') {
             if (value === '' || value === null || (typeof value === 'string' && !value.trim())) return;
             const num = Number(value);
@@ -380,6 +415,7 @@ export class FakeTimeSettingTab extends PluginSettingTab {
         await this.plugin.updateSettings({
             colors: { ...DEFAULT_COLORS },
             scores: { ...DEFAULT_SCORES },
+            dailyScore: DEFAULT_DAILY_SCORE,
         });
         new Notice(tt('Default colors and scores restored'));
         this.refreshTab();

@@ -3,10 +3,21 @@ import {
     acceptCarryOver as engineAcceptCarryOver,
     archiveIfNeeded,
     addPoolBlock as engineAddPoolBlock,
+    addPoolToParallelWatch as engineAddPoolToParallelWatch,
+    adoptPresetSource as engineAdoptPresetSource,
+    syncPresetSourceFields as engineSyncPresetSourceFields,
+    addPlannedToParallelWatch as engineAddPlannedToParallelWatch,
     addPreset as engineAddPreset,
     addPresetInstanceToPool as engineAddPresetInstanceToPool,
     compactPresetSeries as engineCompactPresetSeries,
     completeCurrent as engineCompleteCurrent,
+    finishParallelHandling as engineFinishParallelHandling,
+    parallelWatchView as engineParallelWatchView,
+    removeParallelWatchToPool as engineRemoveParallelWatchToPool,
+    propagateSourceWeight as enginePropagateSourceWeight,
+    startParallelHandling as engineStartParallelHandling,
+    tickParallelWatches as engineTickParallelWatches,
+    updateParallelWatchInterval as engineUpdateParallelWatchInterval,
     dismissCarryOver as engineDismissCarryOver,
     extendCurrent as engineExtendCurrent,
     handleSuspendGap as engineHandleSuspendGap,
@@ -16,6 +27,7 @@ import {
     pauseCurrent as enginePauseCurrent,
     placePoolItem as enginePlacePoolItem,
     planExtraBlock as enginePlanExtraBlock,
+    reorderPresetInQuadrant as engineReorderPresetInQuadrant,
     removePoolBlock as engineRemovePoolBlock,
     removePlannedBlock as engineRemovePlannedBlock,
     removePreset as engineRemovePreset,
@@ -27,19 +39,25 @@ import {
     startPoolBlock as engineStartPoolBlock,
     startTowerBlock as engineStartTowerBlock,
     startBreakNow as engineStartBreakNow,
+    startNextPlanned as engineStartNextPlanned,
+    startUrgentPlaceholder as engineStartUrgentPlaceholder,
+    stopUrgentPlaceholder as engineStopUrgentPlaceholder,
+    classifyUrgentBlock as engineClassifyUrgentBlock,
     updatePlannedBreakDuration as engineUpdatePlannedBreakDuration,
+    updateDoneBlock as engineUpdateDoneBlock,
+    updateDoneBreakDuration as engineUpdateDoneBreakDuration,
     updatePoolBlock as engineUpdatePoolBlock,
     updatePlannedBlock as engineUpdatePlannedBlock,
     updatePreset as engineUpdatePreset,
 } from './src/engine';
 import { isBackupData, normalizePluginData, normalizeSettings } from './src/storage';
-import { contrastTextColor, currentElapsedSec, dateKey, summarizeDoneBlocks } from './src/timing';
-import type { BlockKind, FtState, PluginData, PoolBlock, Quadrant, Settings, TowerBlock } from './src/types';
+import { contrastTextColor, currentElapsedSec, dateKey, elapsedDaySec, overtimeDurationInfo, summarizeDoneBlocks } from './src/timing';
+import type { BlockKind, FtState, ParallelWatch, PluginData, PoolBlock, Quadrant, Settings, TowerBlock } from './src/types';
 import { isChinese, tt, ttf } from './src/i18n';
 import { FakeTimeView, MAIN_VIEW_TYPE } from './src/mainView';
 import { STATS_VIEW_TYPE, StatsView } from './src/statsView';
 import { FakeTimeSettingTab } from './src/settingsTab';
-import { AddBlockModal, PresetModal } from './src/modals';
+import { AddBlockModal, OvertimeRecordModal, PresetModal, UrgentClassifyModal } from './src/modals';
 import { WHATS_NEW_VERSION, WhatsNewModal } from './src/whatsNew';
 import { buildDayJournalSection, upsertManagedSection } from './src/journal';
 
@@ -66,6 +84,7 @@ export default class FakeTimePlugin extends Plugin {
     private openingMain = false;
     private openingStats = false;
     private breakStartInFlight = false;
+    private overtimePromptOpen = false;
     private sidebarSyncToken = 0;
     private sidebarOpenBySetting = false;
     private sidebarLayoutTimer: number | null = null;
@@ -177,6 +196,11 @@ export default class FakeTimePlugin extends Plugin {
             id: 'insert-long-break',
             name: tt('Start long break'),
             callback: () => { void this.startBreakNow('longBreak'); },
+        });
+        this.addCommand({
+            id: 'start-urgent-placeholder',
+            name: tt('Urgent placeholder'),
+            callback: () => { void this.startUrgentPlaceholder(); },
         });
         this.addCommand({
             id: 'pause-current',
@@ -386,6 +410,14 @@ export default class FakeTimePlugin extends Plugin {
                 void this.commit();
                 return;
             }
+            const watchEvents = engineTickParallelWatches(this.state, now, this.lastTickAt, this.settings);
+            if (watchEvents.dueEvents.length > 0 || watchEvents.pulseEvents.length > 0) {
+                this.lastTickAt = now;
+                this.state.lastActiveAt = now;
+                this.handleParallelReminderEvents(watchEvents);
+                void this.commit();
+                return;
+            }
         }
         this.lastTickAt = now;
         this.state.lastActiveAt = now;
@@ -414,6 +446,17 @@ export default class FakeTimePlugin extends Plugin {
         } finally {
             this.rolloverPending = false;
         }
+    }
+
+    private handleParallelReminderEvents(events: { dueEvents: ParallelWatch[]; pulseEvents: ParallelWatch[] }): void {
+        const unique = new Map<string, ParallelWatch>();
+        for (const watch of [...events.dueEvents, ...events.pulseEvents]) unique.set(watch.id, watch);
+        if (unique.size === 0) return;
+        const names = Array.from(unique.values()).map((watch) => (watch.title === 'Untitled' ? tt('Untitled') : watch.title));
+        if (this.settings.parallelReminderSound) this.playBeep();
+        new Notice(ttf('Time to check parallel watch: {titles}', {
+            titles: names.join(isChinese() ? '、' : ', '),
+        }));
     }
 
     /** Flash/beep once when the running block passes its planned duration. */
@@ -509,7 +552,7 @@ export default class FakeTimePlugin extends Plugin {
     private updateStatusChip(): void {
         const el = this.statusBarEl;
         if (!el) return;
-        const summary = summarizeDoneBlocks(this.state.tower, this.settings);
+        const summary = summarizeDoneBlocks(this.state.tower, this.settings, elapsedDaySec(Date.now()));
         el.setText(`faketime · ${ttf('Score {score}', { score: summary.score.toFixed(1) })}`);
         if (summary.mixedColor) {
             el.addClass('has-color');
@@ -653,25 +696,142 @@ export default class FakeTimePlugin extends Plugin {
 
     // --------------------------------------------------------------- mutations
 
-    async addPoolBlock(input: { title: string; minutes: number; quadrant: Quadrant; noteLink?: string }): Promise<PoolBlock> {
+    private syncPresetSource(sourceId: string | undefined, weight: number): void {
+        if (!sourceId) return;
+        const match = /^preset:(.+)$/.exec(sourceId);
+        if (!match) return;
+        if (this.settings.presets.some((preset) => preset.id === match[1])) {
+            engineUpdatePreset(this.settings, match[1], { weight });
+        }
+    }
+
+    async addPoolBlock(input: { title: string; minutes: number; quadrant: Quadrant; noteLink?: string; weight?: number }): Promise<PoolBlock> {
         const block = engineAddPoolBlock(this.state, input);
         await this.commit();
         return block;
     }
 
-    async addPresetBlock(preset: { title: string; minutes: number; quadrant: Quadrant }, quadrant?: Quadrant): Promise<void> {
-        engineAddPresetInstanceToPool(this.state, preset, quadrant);
+    async addPoolToParallel(id: string): Promise<boolean> {
+        const watch = engineAddPoolToParallelWatch(this.state, id, this.settings);
+        if (!watch) {
+            new Notice(tt('Cannot add to parallel watch with the current main task'));
+            return false;
+        }
+        this.lastNotifiedKey = null;
+        await this.commit();
+        new Notice(ttf('"{title}" is now in parallel watch; reminds every {minutes} min', {
+            title: watch.title === 'Untitled' ? tt('Untitled') : watch.title,
+            minutes: Math.max(1, Math.round(watch.intervalMs / 60000)),
+        }));
+        return true;
+    }
+
+    async addPlannedToParallel(id: string): Promise<boolean> {
+        const watch = engineAddPlannedToParallelWatch(this.state, id, this.settings);
+        if (!watch) {
+            new Notice(tt('Cannot add to parallel watch with the current main task'));
+            return false;
+        }
+        this.lastNotifiedKey = null;
+        await this.commit();
+        new Notice(ttf('"{title}" is now in parallel watch; reminds every {minutes} min', {
+            title: watch.title === 'Untitled' ? tt('Untitled') : watch.title,
+            minutes: Math.max(1, Math.round(watch.intervalMs / 60000)),
+        }));
+        return true;
+    }
+
+    async removeParallelWatch(watchId: string): Promise<boolean> {
+        const block = engineRemoveParallelWatchToPool(this.state, watchId);
+        if (!block) return false;
+        this.lastNotifiedKey = null;
+        await this.commit();
+        return true;
+    }
+
+    async updateParallelWatchInterval(watchId: string, minutes: number): Promise<boolean> {
+        const watch = engineUpdateParallelWatchInterval(this.state, watchId, minutes);
+        if (!watch) return false;
+        await this.commit();
+        return true;
+    }
+
+    async startParallelHandling(watchId: string): Promise<boolean> {
+        const now = Date.now();
+        if (archiveIfNeeded(this.state, this.settings, now)) {
+            await this.commit();
+            return false;
+        }
+        const watch = (this.state.parallel ?? []).find((item) => item.id === watchId);
+        const current = this.state.tower.find((block) => block.status === 'current');
+        if (!watch || !current || !engineParallelWatchView(this.state, watch).eligible) {
+            new Notice(tt('Parallel watch needs an eligible Q1/Q3 urgent main task'));
+            return false;
+        }
+        if (overtimeDurationInfo(current, now)) {
+            this.openOvertimePrompt('parallel', current.id, now, false, watchId);
+            return true;
+        }
+        const paused = enginePauseCurrent(this.state, now);
+        if (!paused.hadCurrent) return false;
+        const parentChainId = paused.plannedRemainder?.chainId ?? paused.done?.chainId;
+        const started = engineStartParallelHandling(this.state, watchId, Date.now(), parentChainId);
+        if (!started) {
+            new Notice(tt('Parallel watch changed; nothing started'));
+            return false;
+        }
+        this.lastNotifiedKey = null;
+        await this.commit();
+        return true;
+    }
+
+    async finishParallelHandling(blockId: string, mode: 'temporary' | 'final'): Promise<boolean> {
+        const current = this.state.tower.find((block) => block.status === 'current');
+        if (!current || current.id !== blockId || !current.openEnded || !current.parallelWatchId) return false;
+        const ended = engineFinishParallelHandling(this.state, Date.now(), mode);
+        if (!ended) return false;
+        engineStartNextPlanned(this.state, Date.now());
+        this.lastNotifiedKey = null;
+        await this.commit();
+        return true;
+    }
+
+    async addPresetBlock(
+        preset: { title: string; minutes: number; quadrant: Quadrant },
+        quadrant?: Quadrant,
+        minutesOverride?: number,
+    ): Promise<void> {
+        const minutes = typeof minutesOverride === 'number' && Number.isFinite(minutesOverride)
+            ? Math.min(1440, Math.max(1, Math.round(minutesOverride)))
+            : preset.minutes;
+        engineAddPresetInstanceToPool(this.state, { ...preset, minutes }, quadrant);
         await this.commit();
     }
 
-    async addPresetToTower(preset: { title: string; minutes: number; quadrant: Quadrant }, position?: number): Promise<void> {
-        const block = engineAddPresetInstanceToPool(this.state, preset, preset.quadrant);
+    async addPresetToTower(
+        preset: { title: string; minutes: number; quadrant: Quadrant },
+        position?: number,
+        minutesOverride?: number,
+    ): Promise<void> {
+        const minutes = typeof minutesOverride === 'number' && Number.isFinite(minutesOverride)
+            ? Math.min(1440, Math.max(1, Math.round(minutesOverride)))
+            : preset.minutes;
+        const block = engineAddPresetInstanceToPool(this.state, { ...preset, minutes }, preset.quadrant);
         engineSchedulePoolBlock(this.state, block.id, position);
         await this.commit();
     }
 
-    async updatePoolBlock(id: string, patch: { title?: string; minutes?: number; quadrant?: Quadrant; noteLink?: string }): Promise<void> {
+    async movePresetInQuadrant(id: string, beforeId: string | null): Promise<void> {
+        if (engineReorderPresetInQuadrant(this.settings, id, beforeId)) {
+            this.settings = normalizeSettings(this.settings);
+            await this.commit();
+        }
+    }
+
+    async updatePoolBlock(id: string, patch: { title?: string; minutes?: number; quadrant?: Quadrant; noteLink?: string; weight?: number }): Promise<void> {
+        const sourceId = this.state.pool.find((block) => block.id === id)?.sourceId;
         engineUpdatePoolBlock(this.state, id, patch);
+        if (patch.weight !== undefined) this.syncPresetSource(sourceId, patch.weight);
         await this.commit();
     }
 
@@ -784,22 +944,110 @@ export default class FakeTimePlugin extends Plugin {
             new Notice(tt('No running block'));
             return;
         }
-        const nextPlanned = this.state.tower.find((block) => block.status === 'planned');
-        await this.completeCurrent();
-        if (nextPlanned && this.state.tower.some((block) => block.id === nextPlanned.id && block.status === 'planned')) {
-            await this.startTowerBlock(nextPlanned.id);
-            return;
+        await this.completeCurrent({ forceStartNext: true });
+    }
+
+    clearOvertimePrompt(): void {
+        this.overtimePromptOpen = false;
+    }
+
+    private openOvertimePrompt(
+        action: 'complete' | 'pause' | 'parallel',
+        blockId: string,
+        clickedAt: number,
+        forceStartNext: boolean,
+        watchId?: string,
+    ): boolean {
+        if (this.overtimePromptOpen) return false;
+        const current = this.state.tower.find((block) => block.status === 'current');
+        if (!current || current.id !== blockId) return false;
+        this.overtimePromptOpen = true;
+        new OvertimeRecordModal(this.app, this, {
+            action,
+            blockId,
+            clickedAt,
+            forceStartNext,
+            ...(watchId ? { watchId } : {}),
+        }).open();
+        return true;
+    }
+
+    async finishOvertimeAction(
+        action: 'complete' | 'pause' | 'parallel',
+        blockId: string,
+        clickedAt: number,
+        minutes: number,
+        forceStartNext = false,
+        watchId?: string,
+    ): Promise<{ ok: boolean; reason?: 'stale' | 'invalid' }> {
+        this.overtimePromptOpen = false;
+        if (!Number.isFinite(minutes) || minutes < 1 || minutes > 1440) return { ok: false, reason: 'invalid' };
+        const now = Date.now();
+        if (archiveIfNeeded(this.state, this.settings, now)) {
+            await this.commit();
+            return { ok: false, reason: 'stale' };
         }
-        const nextPool = this.state.pool[0];
-        if (nextPool) await this.startPoolBlock(nextPool.id);
+        const current = this.state.tower.find((block) => block.status === 'current');
+        if (!current || current.id !== blockId) return { ok: false, reason: 'stale' };
+        const clickedInfo = overtimeDurationInfo(current, Math.min(now, Math.max(clickedAt, current.runningSince ?? clickedAt)));
+        if (clickedInfo && Math.round(minutes) > clickedInfo.maxMinutes) return { ok: false, reason: 'invalid' };
+        const endAt = Math.min(now, Math.max(clickedAt, current.runningSince ?? clickedAt));
+        const recordedSec = Math.round(minutes) * 60;
+        if (action === 'parallel') {
+            const watch = (this.state.parallel ?? []).find((item) => item.id === watchId);
+            if (!watch || !engineParallelWatchView(this.state, watch).eligible) return { ok: false, reason: 'stale' };
+            const paused = enginePauseCurrent(this.state, endAt, recordedSec);
+            if (!paused.hadCurrent) return { ok: false, reason: 'stale' };
+            const parentChainId = paused.plannedRemainder?.chainId ?? paused.done?.chainId;
+            const started = engineStartParallelHandling(this.state, watch.id, Date.now(), parentChainId);
+            if (!started) return { ok: false, reason: 'stale' };
+            this.lastNotifiedKey = null;
+            await this.commit();
+            return { ok: true };
+        }
+        if (action === 'pause') {
+            const wasBreak = current.kind !== 'focus';
+            const result = enginePauseCurrent(this.state, endAt, recordedSec);
+            if (!result.hadCurrent) return { ok: false, reason: 'stale' };
+            if (result.plannedRemainder) new Notice(tt('Paused; the remainder is first on the tower'));
+            else if (wasBreak) new Notice(tt('Break ended'));
+            else new Notice(tt('Current block saved'));
+            await this.commit();
+            return { ok: true };
+        }
+        const done = engineCompleteCurrent(this.state, endAt, recordedSec);
+        if (!done) return { ok: false, reason: 'stale' };
+        if (this.settings.autoBreakAfterComplete && done.kind === 'focus') {
+            engineInsertBreak(this.state, 'shortBreak', null, this.settings, true);
+        }
+        if (this.settings.autoStartNext || forceStartNext) engineStartNextPlanned(this.state, Date.now());
+        await this.commit();
+        return { ok: true };
     }
 
     async pauseCurrent(): Promise<void> {
         const settled = await this.settleInactiveBeforeAction(Date.now());
         const currentBlock = this.state.tower.find((block) => block.status === 'current');
         if (!currentBlock && settled) return; // Already settled at sleep/away start with an explanation.
-        const wasBreak = currentBlock ? currentBlock.kind !== 'focus' : false;
-        const result = enginePauseCurrent(this.state, Date.now());
+        if (!currentBlock) {
+            new Notice(tt('No running block'));
+            return;
+        }
+        if (currentBlock.openEnded) {
+            if (currentBlock.parallelWatchId) {
+                await this.finishParallelHandling(currentBlock.id, 'temporary');
+                return;
+            }
+            new Notice(tt('Finish the urgent placeholder to classify it'));
+            return;
+        }
+        const now = Date.now();
+        if (overtimeDurationInfo(currentBlock, now)) {
+            this.openOvertimePrompt('pause', currentBlock.id, now, false);
+            return;
+        }
+        const wasBreak = currentBlock.kind !== 'focus';
+        const result = enginePauseCurrent(this.state, now);
         if (!result.hadCurrent) {
             new Notice(tt('No running block'));
             return;
@@ -814,10 +1062,29 @@ export default class FakeTimePlugin extends Plugin {
         await this.commit();
     }
 
-    async completeCurrent(): Promise<void> {
+    async completeCurrent(options: { forceStartNext?: boolean } = {}): Promise<void> {
         const settled = await this.settleInactiveBeforeAction(Date.now());
-        if (!this.state.tower.some((block) => block.status === 'current') && settled) return;
-        const done = engineCompleteCurrent(this.state, Date.now());
+        const current = this.state.tower.find((block) => block.status === 'current');
+        if (!current && settled) return;
+        if (!current) {
+            new Notice(tt('No running block'));
+            return;
+        }
+        if (current.openEnded) {
+            if (current.parallelWatchId) {
+                await this.finishParallelHandling(current.id, 'temporary');
+                return;
+            }
+            const ended = await this.endUrgentPlaceholder(current.id, Date.now());
+            if (ended) new UrgentClassifyModal(this.app, this, ended.id, true).open();
+            return;
+        }
+        const now = Date.now();
+        if (overtimeDurationInfo(current, now)) {
+            this.openOvertimePrompt('complete', current.id, now, options.forceStartNext === true);
+            return;
+        }
+        const done = engineCompleteCurrent(this.state, now);
         if (!done) {
             new Notice(tt('No running block'));
             return;
@@ -825,6 +1092,57 @@ export default class FakeTimePlugin extends Plugin {
         if (this.settings.autoBreakAfterComplete && done.kind === 'focus') {
             engineInsertBreak(this.state, 'shortBreak', null, this.settings, true);
         }
+        if (this.settings.autoStartNext || options.forceStartNext === true) {
+            engineStartNextPlanned(this.state, Date.now());
+        }
+        await this.commit();
+    }
+
+    async startUrgentPlaceholder(): Promise<boolean> {
+        const active = this.state.tower.find((block) => block.status === 'current');
+        if (active?.openEnded && !active.parallelWatchId) {
+            new Notice(tt('Urgent placeholder is already running'));
+            return false;
+        }
+        await this.settleInactiveBeforeAction(Date.now());
+        const result = engineStartUrgentPlaceholder(this.state, Date.now());
+        if (!result.started) {
+            if (result.alreadyActive) new Notice(tt('Urgent placeholder is already running'));
+            return false;
+        }
+        this.lastNotifiedKey = null;
+        await this.commit();
+        new Notice(tt('Current block paused; urgent placeholder is timing. Classify it when you finish.'));
+        return true;
+    }
+
+    async endUrgentPlaceholder(blockId: string, endedAt: number): Promise<TowerBlock | null> {
+        const now = Date.now();
+        const current = this.state.tower.find((block) => block.status === 'current');
+        if (!current || current.id !== blockId || !current.openEnded) return null;
+        const endAt = Math.min(now, Math.max(endedAt, current.runningSince ?? endedAt));
+        const ended = engineStopUrgentPlaceholder(this.state, endAt);
+        if (!ended) return null;
+        this.lastNotifiedKey = null;
+        await this.commit();
+        return ended;
+    }
+
+    async classifyUrgentBlock(
+        id: string,
+        input: { title: string; category: Quadrant | 'daily'; actualSec?: number },
+    ): Promise<boolean> {
+        const block = engineClassifyUrgentBlock(this.state, id, input);
+        if (!block) return false;
+        await this.commit();
+        return true;
+    }
+
+    async resumeAfterUrgent(): Promise<void> {
+        if (!this.settings.autoStartNext) return;
+        if (this.state.tower.some((block) => block.status === 'current')) return;
+        if (!engineStartNextPlanned(this.state, Date.now())) return;
+        this.lastNotifiedKey = null;
         await this.commit();
     }
 
@@ -839,12 +1157,13 @@ export default class FakeTimePlugin extends Plugin {
     /**
      * End the running focus segment at `requestedAt` and add another block for
      * the same task with the exact minutes the user entered, first in the
-     * reserved queue (does not start it automatically).
+     * reserved queue. If auto-start-next is enabled, it starts immediately.
      */
     async planExtraBlock(
         blockId: string,
         requestedAt: number,
         minutes: number,
+        oldRecordedMinutes?: number,
     ): Promise<{ ok: boolean; reason?: 'stale' | 'invalid' }> {
         if (!Number.isFinite(minutes) || minutes < 1 || minutes > 1440) return { ok: false, reason: 'invalid' };
         const now = Date.now();
@@ -853,10 +1172,26 @@ export default class FakeTimePlugin extends Plugin {
             return { ok: false, reason: 'stale' };
         }
         const current = this.state.tower.find((block) => block.status === 'current');
-        if (!current || current.id !== blockId || current.kind !== 'focus') return { ok: false, reason: 'stale' };
+        if (!current || current.id !== blockId || current.kind !== 'focus' || current.openEnded) {
+            return { ok: false, reason: 'stale' };
+        }
         const endAt = Math.min(now, Math.max(requestedAt, current.runningSince ?? requestedAt));
-        const result = enginePlanExtraBlock(this.state, endAt, Math.round(minutes));
+        const overtime = overtimeDurationInfo(current, endAt);
+        if (overtime) {
+            if (typeof oldRecordedMinutes !== 'number' || !Number.isFinite(oldRecordedMinutes)) {
+                return { ok: false, reason: 'invalid' };
+            }
+            const roundedOld = Math.round(oldRecordedMinutes);
+            if (roundedOld < 1 || roundedOld > overtime.maxMinutes) return { ok: false, reason: 'invalid' };
+        }
+        const result = enginePlanExtraBlock(
+            this.state,
+            endAt,
+            Math.round(minutes),
+            overtime && typeof oldRecordedMinutes === 'number' ? Math.round(oldRecordedMinutes) * 60 : undefined,
+        );
         if (!result) return { ok: false, reason: 'invalid' };
+        if (this.settings.autoStartNext) engineStartNextPlanned(this.state, Date.now());
         this.lastNotifiedKey = null;
         await this.commit();
         new Notice(ttf('Ended this segment; created a "{title}" block of {minutes} min at the top of the reserved queue', {
@@ -943,6 +1278,31 @@ export default class FakeTimePlugin extends Plugin {
         if (engineReturnPlannedToPool(this.state, id, quadrant)) await this.commit();
     }
 
+    /** Right-click on a planned focus block: throw it out of the tower back to its quadrant, with Undo. */
+    async returnPlannedWithUndo(id: string): Promise<void> {
+        const target = this.state.tower.find((block) => block.id === id && block.status === 'planned');
+        if (!target) return;
+        if (target.kind !== 'focus') {
+            await this.removePlannedBlock(id);
+            return;
+        }
+        const dayKey = this.state.dayKey;
+        const towerBefore = this.state.tower.map((block) => ({ ...block }));
+        const poolBefore = this.state.pool.map((block) => ({ ...block }));
+        if (!engineReturnPlannedToPool(this.state, id)) return;
+        await this.commit();
+        this.showUndoNotice(ttf('Moved "{title}" back to its quadrant', { title: target.title }), async () => {
+            if (this.state.dayKey !== dayKey) {
+                new Notice(tt('Undo is no longer available after midnight'));
+                return;
+            }
+            this.state.tower = towerBefore.map((block) => ({ ...block }));
+            this.state.pool = poolBefore.map((block) => ({ ...block }));
+            engineCompactPresetSeries(this.state);
+            await this.commit();
+        });
+    }
+
     async removePlannedBlock(id: string): Promise<void> {
         const indexInTower = this.state.tower.findIndex((block) => block.id === id && block.status === 'planned');
         if (indexInTower < 0) return;
@@ -972,8 +1332,27 @@ export default class FakeTimePlugin extends Plugin {
         if (engineUpdatePlannedBreakDuration(this.state, id, minutes)) await this.commit();
     }
 
-    async updatePlannedBlock(id: string, patch: { title?: string; minutes?: number; quadrant?: Quadrant; noteLink?: string }): Promise<void> {
+    async updateDoneBlock(
+        id: string,
+        patch: { title?: string; minutes?: number; category?: Quadrant | 'daily'; noteLink?: string; weight?: number },
+    ): Promise<boolean> {
+        const sourceId = this.state.tower.find((block) => block.id === id)?.sourceId;
+        if (!engineUpdateDoneBlock(this.state, id, patch)) return false;
+        if (patch.weight !== undefined && patch.category !== 'daily') this.syncPresetSource(sourceId, patch.weight);
+        await this.commit();
+        return true;
+    }
+
+    async updateDoneBreakDuration(id: string, minutes: number): Promise<boolean> {
+        if (!engineUpdateDoneBreakDuration(this.state, id, minutes)) return false;
+        await this.commit();
+        return true;
+    }
+
+    async updatePlannedBlock(id: string, patch: { title?: string; minutes?: number; quadrant?: Quadrant; noteLink?: string; weight?: number }): Promise<void> {
+        const sourceId = this.state.tower.find((block) => block.id === id)?.sourceId;
         engineUpdatePlannedBlock(this.state, id, patch);
+        if (patch.weight !== undefined) this.syncPresetSource(sourceId, patch.weight);
         await this.commit();
     }
 
@@ -988,16 +1367,30 @@ export default class FakeTimePlugin extends Plugin {
         if ('sidebarView' in patch) await this.syncSidebarView();
     }
 
-    async addPreset(title: string, minutes: number, quadrant: Quadrant = 'q2'): Promise<void> {
-        engineAddPreset(this.settings, title, minutes, quadrant);
+    async addPreset(title: string, minutes: number, quadrant: Quadrant = 'q2', weight?: number): Promise<void> {
+        engineAddPreset(this.settings, title, minutes, quadrant, weight);
         await this.commit();
     }
 
     async updatePreset(
         id: string,
-        patch: { title?: string; minutes?: number; quadrant?: Quadrant },
+        patch: { title?: string; minutes?: number; quadrant?: Quadrant; weight?: number },
     ): Promise<void> {
+        const previous = this.settings.presets.find((preset) => preset.id === id);
+        const oldTitle = previous?.title;
+        const oldMinutes = previous?.minutes;
         engineUpdatePreset(this.settings, id, patch);
+        const updated = this.settings.presets.find((preset) => preset.id === id);
+        engineAdoptPresetSource(this.state, id, oldTitle, updated?.title);
+        const sourceId = `preset:${id}`;
+        engineSyncPresetSourceFields(
+            this.state,
+            sourceId,
+            oldTitle,
+            updated?.title,
+            updated && oldMinutes !== updated.minutes ? updated.minutes : undefined,
+        );
+        if (patch.weight !== undefined) enginePropagateSourceWeight(this.state, sourceId, patch.weight);
         await this.commit();
     }
 

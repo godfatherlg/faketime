@@ -5,6 +5,7 @@ import {
     BREAK_COLOR,
     computeSchedule,
     currentElapsedSec,
+    elapsedDaySec,
     formatClock,
     formatDayLabel,
     formatShortDuration,
@@ -118,7 +119,7 @@ export class StatsView extends ItemView {
         const now = Date.now();
         const days = settings.statsDays;
         const bars = lastNDays(state, settings, now, days);
-        const summary = summarizeDoneBlocks(state.tower, settings);
+        const summary = summarizeDoneBlocks(state.tower, settings, elapsedDaySec(now));
         if (this.selectedDate && !bars.some((bar) => bar.date === this.selectedDate)) {
             this.selectedDate = null;
         }

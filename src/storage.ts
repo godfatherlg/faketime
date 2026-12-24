@@ -3,6 +3,8 @@ import {
     type CarryOverOffer,
     type DayRecord,
     type FtState,
+    type ParallelQuadrant,
+    type ParallelWatch,
     type PluginData,
     type PoolBlock,
     type PresetBlock,
@@ -10,8 +12,21 @@ import {
     type Settings,
     type TowerBlock,
 } from './types';
-import { DEFAULT_COLORS, DEFAULT_SCORES, dateKey, parseHexColor, summarizeDoneBlocks } from './timing';
-import { compactPresetSeries, createEmptyState, pruneHistoryDetails, uid } from './engine';
+import {
+    DAILY_COLOR,
+    DAILY_WEIGHT_BAND,
+    DEFAULT_COLORS,
+    DEFAULT_DAILY_SCORE,
+    DEFAULT_SCORES,
+    TASK_WEIGHT_BANDS,
+    dateKey,
+    isTaskWeight,
+    parseHexColor,
+    summarizeDoneBlocks,
+    summarizeRecordTotals,
+    weightToQuadrant,
+} from './timing';
+import { adoptPresetSource, compactPresetSeries, createEmptyState, pruneHistoryDetails, uid } from './engine';
 
 export const DEFAULT_STANDARD_HOURS = 8;
 
@@ -34,6 +49,10 @@ export function createDefaultSettings(): Settings {
         autoFollowIntervalMin: 5,
         timelineScale: 'standard',
         autoBreakAfterComplete: false,
+        autoStartNext: true,
+        parallelIntervalMin: 10,
+        parallelReminderSound: true,
+        dailyScore: DEFAULT_DAILY_SCORE,
         sidebarView: false,
         doneColorMode: 'blend',
         timelineWindow: 'active',
@@ -101,12 +120,17 @@ function normalizePreset(raw: unknown, usedIds: Set<string>): PresetBlock | null
     if (!isRecord(raw)) return null;
     const title = typeof raw.title === 'string' ? raw.title.trim() : '';
     if (!title) return null;
-    return {
+    const preset: PresetBlock = {
         id: uniqueId(raw.id, 'pre', usedIds),
         title,
         minutes: Math.round(clampNumber(raw.minutes, 25, 1, 1440)),
         quadrant: isQuadrant(raw.quadrant) ? raw.quadrant : 'q1',
     };
+    if (isTaskWeight(raw.weight)) {
+        preset.weight = Math.round(raw.weight * 100) / 100;
+        preset.quadrant = weightToQuadrant(preset.weight) ?? preset.quadrant;
+    }
+    return preset;
 }
 
 export function normalizeSettings(raw: unknown): Settings {
@@ -116,10 +140,39 @@ export function normalizeSettings(raw: unknown): Settings {
     const scores = { ...defaults.scores };
     const rawColors = isRecord(raw.colors) ? raw.colors : {};
     const rawScores = isRecord(raw.scores) ? raw.scores : {};
+    const oldDefaultColors = (rawColors.q1 === '#d64545'
+        && rawColors.q2 === '#e09a3e'
+        && rawColors.q3 === '#7b7fd4'
+        && rawColors.q4 === '#8c9ba8')
+        || (rawColors.q1 === '#d64545'
+            && rawColors.q2 === '#3f9d6b'
+            && rawColors.q3 === '#e09a3e'
+            && rawColors.q4 === '#8c9ba8');
+    const legacyOldDefault = raw.dailyScore === undefined
+        && rawScores.q1 === 1.0
+        && rawScores.q2 === 0.9
+        && rawScores.q3 === 0.4
+        && rawScores.q4 === 0.1;
+    const previousDefault = rawScores.q1 === 1.0
+        && rawScores.q2 === 0.8
+        && rawScores.q3 === 0.5
+        && rawScores.q4 === 0.1
+        && (raw.dailyScore === undefined || Number(raw.dailyScore) === 0.3);
+    const isLegacyDefaultScores = legacyOldDefault || previousDefault;
     for (const quadrant of QUADRANTS) {
-        colors[quadrant] = normalizeColor(rawColors[quadrant], defaults.colors[quadrant]);
-        const score = clampNumber(rawScores[quadrant], defaults.scores[quadrant], 0, 5);
-        scores[quadrant] = Math.round(score * 100) / 100;
+        colors[quadrant] = oldDefaultColors
+            ? defaults.colors[quadrant]
+            : normalizeColor(rawColors[quadrant], defaults.colors[quadrant]);
+        if (!isLegacyDefaultScores) {
+            const band = TASK_WEIGHT_BANDS[quadrant];
+            if (rawScores[quadrant] === undefined) {
+                scores[quadrant] = band.default;
+            } else {
+                const rawScore = clampNumber(rawScores[quadrant], band.default, 0, 1);
+                const bounded = Math.min(band.max, Math.max(band.min, rawScore));
+                scores[quadrant] = Math.round(bounded * 100) / 100;
+            }
+        }
     }
     const presetIds = new Set<string>();
     const presets = Array.isArray(raw.presets)
@@ -145,6 +198,17 @@ export function normalizeSettings(raw: unknown): Settings {
             ? raw.timelineScale
             : 'standard',
         autoBreakAfterComplete: raw.autoBreakAfterComplete === true,
+        autoStartNext: raw.autoStartNext !== false,
+        parallelIntervalMin: Math.round(clampNumber(raw.parallelIntervalMin, defaults.parallelIntervalMin, 1, 240)),
+        parallelReminderSound: raw.parallelReminderSound !== false,
+        dailyScore: isLegacyDefaultScores
+            ? defaults.dailyScore
+            : Math.round(clampNumber(
+                raw.dailyScore,
+                defaults.dailyScore,
+                DAILY_WEIGHT_BAND.min,
+                DAILY_WEIGHT_BAND.max,
+            ) * 100) / 100,
         sidebarView: raw.sidebarView === true,
         doneColorMode: raw.doneColorMode === 'quadrant' ? 'quadrant' : 'blend',
         timelineWindow: raw.timelineWindow === 'full' ? 'full' : 'active',
@@ -172,6 +236,12 @@ function normalizePoolBlock(raw: unknown, usedIds: Set<string>): PoolBlock | nul
     };
     const noteLink = cleanNoteLink(raw.noteLink);
     if (noteLink) block.noteLink = noteLink;
+    if (isTaskWeight(raw.weight)) {
+        block.weight = Math.round(raw.weight * 100) / 100;
+        block.quadrant = weightToQuadrant(block.weight) ?? block.quadrant;
+    }
+    if (typeof raw.sourceId === 'string' && raw.sourceId.trim()) block.sourceId = raw.sourceId.trim().slice(0, 120);
+    if (typeof raw.chainId === 'string' && raw.chainId.trim()) block.chainId = raw.chainId.trim().slice(0, 120);
     if (typeof raw.presetSeries === 'string' && raw.presetSeries.trim()) {
         block.presetSeries = raw.presetSeries.trim().slice(0, 100);
         block.seriesOrder = typeof raw.seriesOrder === 'number' && Number.isFinite(raw.seriesOrder) ? raw.seriesOrder : 0;
@@ -188,16 +258,35 @@ function normalizeTowerBlock(raw: unknown, usedIds: Set<string>, forceDone = fal
         : raw.status === 'done' || raw.status === 'current'
             ? raw.status
             : 'planned';
+    const openEnded = kind === 'focus' && raw.openEnded === true && status === 'current';
+    const pendingClassify = kind === 'focus' && raw.pendingClassify === true && status === 'done';
+    const daily = kind === 'focus' && raw.daily === true && status === 'done';
     const block: TowerBlock = {
         id: uniqueId(raw.id, 'b', usedIds),
         title,
         kind,
-        plannedSec: clampNumber(raw.plannedSec, 25 * 60, 1, 1440 * 60),
+        plannedSec: openEnded ? 0 : clampNumber(raw.plannedSec, 25 * 60, 1, 1440 * 60),
         status,
     };
     if (kind === 'focus') {
-        block.quadrant = isQuadrant(raw.quadrant) ? raw.quadrant : 'q1';
-        block.doneSec = Math.max(0, clampNumber(raw.doneSec, 0, 0, 24 * 3600));
+        if (!pendingClassify && !daily) {
+            block.quadrant = isQuadrant(raw.quadrant) ? raw.quadrant : 'q1';
+        }
+        if (!openEnded) block.doneSec = Math.max(0, clampNumber(raw.doneSec, 0, 0, 24 * 3600));
+        if (openEnded) block.openEnded = true;
+        if (pendingClassify) block.pendingClassify = true;
+        if (daily) block.daily = true;
+        if (typeof raw.parallelWatchId === 'string' && raw.parallelWatchId.trim()) {
+            block.parallelWatchId = raw.parallelWatchId.trim().slice(0, 120);
+        }
+        if (raw.parallel === true) block.parallel = true;
+        if (!pendingClassify && !daily && isTaskWeight(raw.weight)) {
+            block.weight = Math.round(raw.weight * 100) / 100;
+            block.quadrant = weightToQuadrant(block.weight) ?? block.quadrant;
+        }
+        if (typeof raw.sourceId === 'string' && raw.sourceId.trim()) block.sourceId = raw.sourceId.trim().slice(0, 120);
+        if (typeof raw.chainId === 'string' && raw.chainId.trim()) block.chainId = raw.chainId.trim().slice(0, 120);
+        if (typeof raw.parentChainId === 'string' && raw.parentChainId.trim()) block.parentChainId = raw.parentChainId.trim().slice(0, 120);
     }
     const noteLink = cleanNoteLink(raw.noteLink);
     if (noteLink) block.noteLink = noteLink;
@@ -218,6 +307,41 @@ function normalizeTowerBlock(raw: unknown, usedIds: Set<string>, forceDone = fal
     return block;
 }
 
+function normalizeParallelWatch(
+    raw: unknown,
+    usedIds: Set<string>,
+    settings: Settings,
+): ParallelWatch | null {
+    if (!isRecord(raw)) return null;
+    if (raw.quadrant !== 'q2' && raw.quadrant !== 'q3') return null;
+    const quadrant: ParallelQuadrant = raw.quadrant;
+    const title = typeof raw.title === 'string' && raw.title.trim() ? raw.title.trim() : 'Untitled';
+    const defaultIntervalMs = Math.max(1, Math.round(clampNumber(settings.parallelIntervalMin, 10, 1, 240))) * 60000;
+    const intervalMs = Math.round(clampNumber(raw.intervalMs, defaultIntervalMs, 60000, 240 * 60000));
+    const due = raw.due === true;
+    const rawRemaining = clampNumber(raw.remainingMs, intervalMs, 0, intervalMs);
+    const remainingMs = !due && rawRemaining <= 0 ? intervalMs : rawRemaining;
+    const pulseRemainingMs = clampNumber(raw.pulseRemainingMs, intervalMs, 0, intervalMs);
+    const watch: ParallelWatch = {
+        id: uniqueId(raw.id, 'pw', usedIds),
+        title,
+        quadrant,
+        remainingSec: Math.max(0, clampNumber(raw.remainingSec, 0, 0, 48 * 3600)),
+        handledSec: Math.max(0, clampNumber(raw.handledSec, 0, 0, 48 * 3600)),
+        handledCount: Math.max(0, Math.round(clampNumber(raw.handledCount, 0, 0, 100000))),
+        remainingMs,
+        due,
+        pulseRemainingMs: due && pulseRemainingMs <= 0 ? intervalMs : pulseRemainingMs,
+        intervalMs,
+    };
+    if (typeof raw.eligible === 'boolean') watch.eligible = raw.eligible;
+    if (isTaskWeight(raw.weight) && quadrant === weightToQuadrant(raw.weight)) watch.weight = Math.round(raw.weight * 100) / 100;
+    if (typeof raw.sourceId === 'string' && raw.sourceId.trim()) watch.sourceId = raw.sourceId.trim().slice(0, 120);
+    const noteLink = cleanNoteLink(raw.noteLink);
+    if (noteLink) watch.noteLink = noteLink;
+    return watch;
+}
+
 function mergeHistoryRecords(a: DayRecord, b: DayRecord, settings: Settings): DayRecord {
     if (a.detailPruned || b.detailPruned) return b;
     const ids = new Set<string>();
@@ -227,7 +351,7 @@ function mergeHistoryRecords(a: DayRecord, b: DayRecord, settings: Settings): Da
         ids.add(block.id);
         blocks.push({ ...block });
     }
-    const summary = summarizeDoneBlocks(blocks, settings);
+    const summary = summarizeDoneBlocks(blocks, settings, 86400);
     return {
         date: b.date,
         blocks,
@@ -249,7 +373,7 @@ function normalizeHistory(raw: unknown, settings: Settings): DayRecord[] {
             ? item.blocks.map((block) => normalizeTowerBlock(block, usedIds, true)).filter((block): block is TowerBlock => block !== null)
             : [];
         const detailPruned = item.detailPruned === true && blocks.length === 0;
-        const summary = summarizeDoneBlocks(blocks, settings);
+        const summary = summarizeDoneBlocks(blocks, settings, 86400);
         const quadrantSec = { q1: 0, q2: 0, q3: 0, q4: 0 };
         if (detailPruned && isRecord(item.quadrantSec)) {
             for (const quadrant of QUADRANTS) {
@@ -258,16 +382,19 @@ function normalizeHistory(raw: unknown, settings: Settings): DayRecord[] {
         } else {
             Object.assign(quadrantSec, summary.quadrantSec);
         }
+        const focusSec = detailPruned ? Math.max(0, clampNumber(item.focusSec, 0, 0, 48 * 3600)) : summary.focusSec;
+        const breakSec = detailPruned ? Math.max(0, clampNumber(item.breakSec, 0, 0, 48 * 3600)) : summary.breakSec;
+        const prunedSummary = detailPruned
+            ? summarizeRecordTotals({ focusSec, breakSec, quadrantSec }, settings)
+            : summary;
         const record: DayRecord = {
             date: item.date,
             blocks,
-            focusSec: detailPruned ? Math.max(0, clampNumber(item.focusSec, 0, 0, 48 * 3600)) : summary.focusSec,
-            breakSec: detailPruned ? Math.max(0, clampNumber(item.breakSec, 0, 0, 48 * 3600)) : summary.breakSec,
-            score: detailPruned ? Math.max(0, clampNumber(item.score, 0, 0, 100000)) : summary.score,
+            focusSec,
+            breakSec,
+            score: prunedSummary.score,
             quadrantSec,
-            mixedColor: detailPruned
-                ? (typeof item.mixedColor === 'string' ? normalizeColor(item.mixedColor, '#8c9ba8') : null)
-                : summary.mixedColor,
+            mixedColor: prunedSummary.mixedColor ?? (detailPruned && typeof item.mixedColor === 'string' ? normalizeColor(item.mixedColor, DAILY_COLOR) : null),
         };
         if (detailPruned) record.detailPruned = true;
         const existing = byDate.get(record.date);
@@ -289,6 +416,8 @@ function normalizeCarryOver(raw: unknown, usedIds: Set<string>): CarryOverOffer 
             quadrant: poolBlock.quadrant,
             remainingSec: poolBlock.remainingSec,
             doneSec: poolBlock.doneSec,
+            ...(poolBlock.weight !== undefined ? { weight: poolBlock.weight } : {}),
+            ...(poolBlock.sourceId ? { sourceId: poolBlock.sourceId } : {}),
             ...(poolBlock.noteLink ? { noteLink: poolBlock.noteLink } : {}),
             ...(poolBlock.presetSeries ? { presetSeries: poolBlock.presetSeries } : {}),
         });
@@ -329,17 +458,24 @@ export function normalizeState(raw: unknown, now: number, settings: Settings = c
         ? raw.pool.map((block) => normalizePoolBlock(block, usedIds)).filter((block): block is PoolBlock => block !== null)
         : [];
     const history = normalizeHistory(raw.history, settings);
+    const parallel = Array.isArray(raw.parallel)
+        ? raw.parallel
+            .map((item) => normalizeParallelWatch(item, usedIds, settings))
+            .filter((item): item is ParallelWatch => item !== null)
+        : [];
     const state: FtState = {
         dayKey,
         tower: current ? [...done, current, ...planned] : [...done, ...planned],
         pool,
         history,
+        parallel,
         lastActiveAt: typeof raw.lastActiveAt === 'number' && Number.isFinite(raw.lastActiveAt)
             ? Math.min(now, raw.lastActiveAt)
             : undefined,
         carryOver: normalizeCarryOver(raw.carryOver, usedIds),
     };
     compactPresetSeries(state);
+    for (const preset of settings.presets) adoptPresetSource(state, preset.id, preset.title);
     return state;
 }
 
