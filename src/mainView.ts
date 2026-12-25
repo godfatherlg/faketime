@@ -13,6 +13,7 @@ import {
 import {
     BREAK_COLOR,
     DAILY_COLOR,
+    REST_COLOR,
     URGENT_COLOR,
     computeSchedule,
     contrastTextColor,
@@ -192,6 +193,7 @@ export class FakeTimeView extends ItemView {
     private presetOverrides = new Map<string, { minutes: number; timer: number }>();
     private breakButtonsBound = new WeakSet<HTMLElement>();
     private lastBreakSignature = '';
+    private resizeCompact: boolean | null = null;
 
     private win(): Window {
         return this.contentEl.ownerDocument.defaultView ?? window;
@@ -331,7 +333,8 @@ export class FakeTimeView extends ItemView {
         if (!scroll || (this.userScrolled && !force)) return;
         this.lastAutoCenterAt = Date.now();
         const nowY = this.timeToY(Date.now());
-        const target = Math.max(0, nowY - scroll.clientHeight / 2);
+        // Keep "now" near the bottom (90% down) so the tower mainly shows the future.
+        const target = Math.max(0, nowY - scroll.clientHeight * 0.9);
         if (Math.abs(scroll.scrollTop - target) < 0.5) return;
         this.suppressScroll = true;
         scroll.scrollTop = target;
@@ -376,20 +379,33 @@ export class FakeTimeView extends ItemView {
         this.prunePresetOverrides(settings);
 
         const root = contentEl.createDiv({ cls: 'ft-root' });
-        this.renderHeader(root, schedule, summary, settings);
+        const compact = contentEl.clientWidth > 0 && contentEl.clientWidth <= 620;
+        this.resizeCompact = compact;
         this.renderCarryOverBanner(root);
         const body = root.createDiv({ cls: 'ft-body' });
         const svg = body.createSvg('svg', { cls: 'ft-tree-lines' });
         svg.setAttribute('aria-hidden', 'true');
         this.lineSvg = svg;
 
-        const left = body.createDiv({ cls: 'ft-side ft-side-left' });
-        this.renderQuadrant(left, 'q1', schedule, settings);
-        this.renderQuadrant(left, 'q3', schedule, settings);
-        this.renderTower(body, schedule, summary, settings, now);
-        const right = body.createDiv({ cls: 'ft-side ft-side-right' });
-        this.renderQuadrant(right, 'q2', schedule, settings);
-        this.renderQuadrant(right, 'q4', schedule, settings);
+        if (compact) {
+            this.renderTower(body, schedule, summary, settings, now);
+            const side = body.createDiv({ cls: 'ft-side ft-side-compact' });
+            this.renderCompactQuickRow(side, settings);
+            for (const q of ['q1', 'q2', 'q3', 'q4'] as const) {
+                this.renderQuadrant(side, q, schedule, settings);
+            }
+        } else {
+            const left = body.createDiv({ cls: 'ft-side ft-side-left' });
+            this.renderQuickPanel(left, 'left', settings);
+            this.renderQuadrant(left, 'q1', schedule, settings);
+            this.renderQuadrant(left, 'q3', schedule, settings);
+            this.renderTower(body, schedule, summary, settings, now);
+            const right = body.createDiv({ cls: 'ft-side ft-side-right' });
+            this.renderQuickPanel(right, 'right', settings);
+            this.renderQuadrant(right, 'q2', schedule, settings);
+            this.renderQuadrant(right, 'q4', schedule, settings);
+        }
+        root.createDiv({ cls: 'ft-bottom-spacer' });
 
         this.updateLive();
         this.observeLayout(body);
@@ -545,7 +561,86 @@ export class FakeTimeView extends ItemView {
         return sec < minMin * 60;
     }
 
-    private renderChainGroups(tower: HTMLElement, schedule: Schedule, settings: Settings): void {
+    /**
+     * Fixed horizontal geometry: left ruler 32 + 2-slot breathing 40 + 1 channel
+     * slot 20; right 3 parallel slots 60 + matching ruler 32. Both margins are
+     * 92px, so the default block is centered and never shrinks with lanes.
+     */
+    private towerGeometry(scrollWidth: number): {
+        CH: number; BASE_L: number; BASE_R: number; chL: number; MAX_LANE: number;
+    } {
+        // Narrow sidebar scales slots and ruler down so the default block keeps
+        // roughly the same share of tower width as the full page (~65–70%).
+        const CH = scrollWidth < 300 ? 10 : scrollWidth < 460 ? 12 : 20;
+        const RULER = scrollWidth < 300 ? 22 : scrollWidth < 460 ? 26 : 32;
+        const LEFT_SLOT = CH;
+        const MAX_LANE = 3;
+        const BASE_L = RULER + 2 * CH + LEFT_SLOT;
+        const BASE_R = Math.max(BASE_L + 60, scrollWidth - (RULER + MAX_LANE * CH));
+        return { CH, BASE_L, BASE_R, chL: BASE_L - LEFT_SLOT, MAX_LANE };
+    }
+
+    /**
+     * Render unrecorded ("daily") stretches as visual-only bricks in the same
+     * shape as task blocks, using the 0.3 gray-green rest color. Never stored in
+     * state, never editable, never enters the score or the mixed color.
+     */
+    private renderDailyBlocks(
+        tower: HTMLElement,
+        schedule: Schedule,
+        settings: Settings,
+        bottomMs: number,
+        topMs: number,
+        g: ReturnType<FakeTimeView['towerGeometry']>,
+    ): void {
+        // Cover every recorded block, including short ones filtered out of the
+        // visible tower, so filtered fragments never punch hairline gaps.
+        const intervals: Array<[number, number]> = [];
+        for (const block of this.plugin.state.tower) {
+            const t = schedule.timings[block.id];
+            const start = block.status === 'done' && block.startedAt !== undefined ? block.startedAt : t?.start;
+            const end = block.status === 'done' && block.endedAt !== undefined ? block.endedAt : t?.end;
+            if (start !== undefined && end !== undefined && end > start) intervals.push([start, end]);
+        }
+        intervals.sort((a, b) => a[0] - b[0]);
+        // Any gap within minRecordMin counts as an accidental/temporary change
+        // and is absorbed into the adjacent block, matching the task-chain rule.
+        const gapFillMs = Math.max(60_000, (settings.minRecordMin || 2) * 60_000);
+        const merged: Array<[number, number]> = [];
+        for (const [start, end] of intervals) {
+            const last = merged[merged.length - 1];
+            if (last && start <= last[1] + gapFillMs) last[1] = Math.max(last[1], end);
+            else merged.push([start, end]);
+        }
+        const gaps: Array<[number, number]> = [];
+        let cursor = bottomMs;
+        for (const [start, end] of merged) {
+            if (start > cursor + gapFillMs) gaps.push([cursor, Math.min(start, topMs)]);
+            cursor = Math.max(cursor, end);
+            if (cursor >= topMs) break;
+        }
+        if (cursor < topMs) gaps.push([cursor, topMs]);
+        for (const [start, end] of gaps) {
+            const yTop = this.timeToY(end);
+            const height = this.timeToY(start) - yTop;
+            if (height < 2) continue;
+            const seg = tower.createDiv({ cls: 'ft-block ft-done ft-daily-visual' });
+            seg.setCssStyles({
+                top: `${Math.round(yTop)}px`,
+                height: `${Math.round(height)}px`,
+                left: `${g.BASE_L}px`,
+                width: `${g.BASE_R - g.BASE_L}px`,
+            });
+            seg.setCssProps({ '--ft-block-color': REST_COLOR });
+        }
+    }
+
+    private renderChainGroups(
+        tower: HTMLElement,
+        schedule: Schedule,
+        settings: Settings,
+        geometry: ReturnType<FakeTimeView['towerGeometry']>,
+    ): void {
         // Remove previous visual layer and reset block styling.
         for (const sel of ['.ft-tower-layers', '.ft-task-band', '.ft-lane-badge', '.ft-spine-line', '.ft-rail', '.ft-card-outline']) {
             for (const el of Array.from(tower.querySelectorAll(sel))) el.remove();
@@ -707,7 +802,7 @@ export class FakeTimeView extends ItemView {
             t.lane = lane;
             usedLanes.add(lane);
         }
-        const laneCount = Math.max(1, Math.max(0, ...parallelTasks.map((t) => t.lane)) + 1);
+        for (const t of parallelTasks) t.lane = Math.min(2, Math.max(0, t.lane));
 
         // Blocks filtered by minRecordMin are too brief to be records or their own
         // teeth, but their time still belongs to the main task they interrupted —
@@ -726,20 +821,22 @@ export class FakeTimeView extends ItemView {
             .filter((block) => this.isIgnoredShortBlock(block, settings))
             .map((block) => ({ block, interval: intervalOf(block) }))
             .filter((item): item is Item => item.interval !== null);
-        const mainTasks = tasks.filter((t) => !t.parallel);
+        const absorbTasks = tasks;
         const taskChain = (t: Task): string | undefined => t.blocks.find((b) => b.chainId)?.chainId;
         for (const ig of ignored) {
             const s = ig.interval.start;
             const e = ig.interval.end;
-            let host = mainTasks.find((t) => ig.block.chainId && taskChain(t) === ig.block.chainId);
-            if (!host) {
-                let best = Infinity;
-                for (const t of mainTasks) {
-                    const dist = Math.max(0, t.firstStart - e, s - t.lastEnd);
-                    const inside = s >= t.firstStart - 120000 && e <= t.lastEnd + 120000;
-                    const score = inside ? 0 : dist;
-                    if (score < best && dist <= 120000) { best = score; host = t; }
-                }
+            // Prefer the temporally adjacent task (main or parallel); chainId
+            // only breaks ties so a brief fragment never becomes a detached
+            // narrow tooth on a distant task with the same chain.
+            let host: Task | undefined;
+            let best = Infinity;
+            for (const t of absorbTasks) {
+                const dist = Math.max(0, t.firstStart - e, s - t.lastEnd);
+                const inside = s >= t.firstStart - 120000 && e <= t.lastEnd + 120000;
+                const chainMatch = !!(ig.block.chainId && taskChain(t) === ig.block.chainId);
+                const score = (inside ? 0 : dist) + (chainMatch ? 0 : 1);
+                if (score < best && dist <= 120000) { best = score; host = t; }
             }
             if (host) host.intervals.push({ start: s, end: e });
         }
@@ -773,14 +870,8 @@ export class FakeTimeView extends ItemView {
         }
 
         // ---- Geometry (in .ft-tower pixel space) ----
-        const CH = 20;
-        const leftOuter = 44;
-        const BASE_L = leftOuter + CH;
         const totalWidth = tower.clientWidth || 600;
-        // Symmetric gutters: left pole starts at `leftOuter` (44px), right pole
-        // ends at `totalWidth - leftOuter`, so the colored band is centered.
-        const rightEdge = totalWidth - leftOuter;
-        const BASE_R = Math.max(BASE_L + 80, rightEdge - laneCount * CH);
+        const { CH, BASE_L, BASE_R, chL, MAX_LANE } = geometry;
         const baseWidth = BASE_R - BASE_L;
         const nowMs = this.timelineNowMs;
         const yOf = (t: number): number => this.timeToY(t);
@@ -795,14 +886,13 @@ export class FakeTimeView extends ItemView {
             const hasLeft = !task.parallel && task.interrupted;
             const hasRight = task.parallel;
             if (hasLeft) {
-                const chL = leftOuter;
                 d.push(`M ${chL} ${yTop}`, `V ${yBot}`, `H ${BASE_L}`);
                 for (const s of segs) {
                     d.push(`V ${Math.round(yOf(s.start))}`, `H ${BASE_R}`, `V ${Math.round(yOf(s.end))}`, `H ${BASE_L}`);
                 }
                 d.push(`V ${yTop}`, 'Z');
             } else if (hasRight) {
-                const bandR = BASE_R + (task.lane + 1) * CH;
+                const bandR = BASE_R + Math.min(MAX_LANE, task.lane + 1) * CH;
                 d.push(`M ${bandR} ${yTop}`, `V ${yBot}`, `H ${BASE_R}`);
                 for (const s of segs) {
                     d.push(`V ${Math.round(yOf(s.start))}`, `H ${BASE_L}`, `V ${Math.round(yOf(s.end))}`, `H ${BASE_R}`);
@@ -929,28 +1019,30 @@ export class FakeTimeView extends ItemView {
         schedule: Schedule,
         summary: ReturnType<typeof summarizeDoneBlocks>,
         settings: Settings,
+        compact = false,
     ): void {
-        const header = container.createDiv({ cls: 'ft-header' });
-        const titleRow = header.createDiv({ cls: 'ft-title-row' });
-        const title = titleRow.createDiv({ cls: 'ft-title' });
-        title.createSpan({ cls: 'ft-title-name', text: tt('faketime') });
-        title.createSpan({ cls: 'ft-title-date', text: this.plugin.state.dayKey });
+        const header = container.createDiv({ cls: compact ? 'ft-header is-compact' : 'ft-header' });
+        if (!compact) {
+            const titleRow = header.createDiv({ cls: 'ft-title-row' });
+            const title = titleRow.createDiv({ cls: 'ft-title' });
+            title.createSpan({ cls: 'ft-title-name', text: tt('faketime') });
+            title.createSpan({ cls: 'ft-title-date', text: this.plugin.state.dayKey });
+            const actions = titleRow.createDiv({ cls: 'ft-actions' });
+            const addButton = actions.createEl('button', { cls: 'mod-cta ft-btn ft-btn-add', text: tt('New event') });
+            addButton.addEventListener('click', () => {
+                new AddBlockModal(this.app, this.plugin, { mode: 'add', quadrant: 'q2' }).open();
+            });
+            const exportButton = actions.createEl('button', {
+                cls: 'ft-btn ft-btn-export',
+                text: tt('Copy MD'),
+                attr: { 'data-tip': tt('Copy today\'s focus checklist (without breaks) as Markdown to clipboard') },
+            });
+            exportButton.addEventListener('click', () => { void this.exportToday(); });
+            const statsButton = actions.createEl('button', { cls: 'ft-btn ft-btn-stats', text: tt('Statistics') });
+            statsButton.addEventListener('click', () => { void this.plugin.openStats(); });
 
-        const actions = titleRow.createDiv({ cls: 'ft-actions' });
-        const addButton = actions.createEl('button', { cls: 'mod-cta ft-btn ft-btn-add', text: tt('New event') });
-        addButton.addEventListener('click', () => {
-            new AddBlockModal(this.app, this.plugin, { mode: 'add', quadrant: 'q2' }).open();
-        });
-        const exportButton = actions.createEl('button', {
-            cls: 'ft-btn ft-btn-export',
-            text: tt('Copy MD'),
-            attr: { 'data-tip': tt('Copy today\'s focus checklist (without breaks) as Markdown to clipboard') },
-        });
-        exportButton.addEventListener('click', () => { void this.exportToday(); });
-        const statsButton = actions.createEl('button', { cls: 'ft-btn ft-btn-stats', text: tt('Statistics') });
-        statsButton.addEventListener('click', () => { void this.plugin.openStats(); });
-
-        this.renderPalette(header, settings);
+            this.renderPalette(header, settings);
+        }
 
         const currentCard = header.createDiv({ cls: 'ft-current-card' });
         const current = schedule.current;
@@ -1077,27 +1169,27 @@ export class FakeTimeView extends ItemView {
                 this.live.overtimeActions = overtime;
             }
         }
-        this.renderParallelStrip(header, settings);
-
-        const summaryRow = header.createDiv({ cls: 'ft-summary-row' });
-        const doneEl = summaryRow.createSpan({ cls: 'ft-summary-done' });
-        this.live.summaryDone = doneEl;
-        const finishEl = summaryRow.createSpan({ cls: 'ft-summary-finish' });
-        this.live.summaryFinish = finishEl;
-        const mixPill = summaryRow.createSpan({
-            cls: 'ft-summary-score ft-mix-pill',
-            text: ttf('Score {score}', { score: summary.score.toFixed(1) }),
-        });
-        this.live.summaryScore = mixPill;
-        if (summary.mixedColor) {
-            mixPill.setCssStyles({ backgroundColor: summary.mixedColor });
-            mixPill.setCssStyles({ color: contrastTextColor(summary.mixedColor) });
-        } else {
-            mixPill.addClass('is-empty');
+        if (!compact) {
+            this.renderParallelStrip(header, settings);
+            const summaryRow = header.createDiv({ cls: 'ft-summary-row' });
+            const doneEl = summaryRow.createSpan({ cls: 'ft-summary-done' });
+            this.live.summaryDone = doneEl;
+            const finishEl = summaryRow.createSpan({ cls: 'ft-summary-finish' });
+            this.live.summaryFinish = finishEl;
+            const mixPill = summaryRow.createSpan({
+                cls: 'ft-summary-score ft-mix-pill',
+                text: ttf('Score {score}', { score: summary.score.toFixed(1) }),
+            });
+            this.live.summaryScore = mixPill;
+            if (summary.mixedColor) {
+                mixPill.setCssStyles({ backgroundColor: summary.mixedColor });
+                mixPill.setCssStyles({ color: contrastTextColor(summary.mixedColor) });
+            } else {
+                mixPill.addClass('is-empty');
+            }
+            const detail = header.createDiv({ cls: 'ft-detail' });
+            this.live.detail = detail;
         }
-
-        const detail = header.createDiv({ cls: 'ft-detail' });
-        this.live.detail = detail;
     }
 
     private iconButton(
@@ -1267,6 +1359,149 @@ export class FakeTimeView extends ItemView {
             reminder.due === 'long',
             dueMinutes,
         );
+    }
+
+    private renderTowerNav(nav: HTMLElement): void {
+        const undoBtn = nav.createEl('button', {
+            cls: 'ft-icon-btn ft-btn-undo',
+            attr: { 'data-tip': tt('Undo last action (Ctrl+Z)') },
+        });
+        setIcon(undoBtn, 'undo-2');
+        setAccessibleName(undoBtn, tt('Undo last action (Ctrl+Z)'));
+        undoBtn.disabled = !this.plugin.canUndo();
+        undoBtn.addEventListener('click', () => { void this.plugin.undoLast(); });
+        this.live.undoBtn = undoBtn;
+        const prevBtn = nav.createEl('button', {
+            cls: 'ft-icon-btn ft-btn-prev-planned',
+            attr: { 'data-tip': tt('Previous reserved block') },
+        });
+        setIcon(prevBtn, 'chevron-down');
+        setAccessibleName(prevBtn, tt('Previous reserved block'));
+        prevBtn.addEventListener('click', () => this.jumpPlanned('prev'));
+        const nextBtn = nav.createEl('button', {
+            cls: 'ft-icon-btn ft-btn-next-planned',
+            attr: { 'data-tip': tt('Next reserved block') },
+        });
+        setIcon(nextBtn, 'chevron-up');
+        setAccessibleName(nextBtn, tt('Next reserved block'));
+        this.live.prevNav = prevBtn;
+        this.live.nextNav = nextBtn;
+        nextBtn.addEventListener('click', () => this.jumpPlanned('next'));
+        const nowBtn = nav.createEl('button', {
+            cls: 'ft-icon-btn ft-btn-now',
+            attr: { 'data-tip': tt('Back to now') },
+        });
+        setIcon(nowBtn, 'crosshair');
+        setAccessibleName(nowBtn, tt('Back to now'));
+        nowBtn.addEventListener('click', () => {
+            this.userScrolled = false;
+            this.scrollToNow(true);
+        });
+    }
+
+    private renderUrgentButton(container: HTMLElement): void {
+        const urgent = container.createEl('button', {
+            cls: 'ft-btn ft-btn-urgent ft-quick-urgent',
+            text: tt('Urgent'),
+            attr: { 'data-tip': tt('Start urgent placeholder immediately: pauses the current block, times open-ended with no title, and asks for title + category when you finish (right-click blank tower space also works)') },
+        });
+        urgent.addEventListener('click', () => { void this.plugin.startUrgentPlaceholder(); });
+    }
+
+    private renderQuickTiles(row: HTMLElement): void {
+        const now = Date.now();
+        const eligibility = immediateBreakEligibility(this.plugin.state, this.plugin.settings, now);
+        const reminder = breakReminderState(this.plugin.state, this.plugin.settings, now);
+        const dueMinutes = Math.floor(reminder.workSinceBreakSec / 60);
+        for (const [kind, cls, label] of [
+            ['shortBreak', 'ft-mini-short-break', tt('Short break')],
+            ['longBreak', 'ft-mini-long-break', tt('Long break')],
+        ] as const) {
+            const btn = row.createEl('button', { cls: `ft-btn ft-quick-tile ft-mini-break ${cls}`, text: label });
+            this.applyBreakAvailability(
+                btn, kind, this.breakAllowedTip(kind), eligibility,
+                reminder.due === (kind === 'shortBreak' ? 'short' : 'long'), dueMinutes,
+            );
+        }
+        const plus = row.createEl('button', {
+            cls: 'ft-btn ft-quick-tile ft-btn-plus5',
+            text: '+5m',
+            attr: { 'data-tip': tt('Add 5 minutes to the running block') },
+        });
+        plus.addEventListener('click', () => { void this.plugin.extendCurrent(5 * 60); });
+    }
+
+    /** Tidy full-width action strip for the narrow sidebar, below the tower. */
+    private renderCompactQuickRow(side: HTMLElement, settings: Settings): void {
+        const panel = side.createDiv({ cls: 'ft-quick-panel' });
+        const body = panel.createDiv({ cls: 'ft-quick-body' });
+        const row = body.createDiv({ cls: 'ft-quick-row' });
+        this.renderQuickTiles(row);
+        this.renderUrgentButton(body);
+        const finishBadge = panel.createDiv({ cls: 'ft-finish-badge' });
+        this.live.flag = finishBadge;
+        const summary = summarizeDoneBlocks(this.plugin.state.tower, settings, elapsedDaySec(Date.now()));
+        const standard = standardTargetScore(settings);
+        const bar = panel.createDiv({ cls: 'ft-mix-bar' });
+        const fill = bar.createDiv({ cls: 'ft-mix-bar-fill' });
+        const pct = standard > 0 ? Math.min(100, (summary.score / standard) * 100) : 0;
+        fill.setCssStyles({ width: `${pct}%`, backgroundColor: summary.mixedColor ?? '#9aa0a6' });
+        bar.createSpan({
+            cls: 'ft-mix-bar-label',
+            text: standard > 0
+                ? ttf('Score {score} / {target}', { score: summary.score.toFixed(1), target: Math.round(standard) })
+                : ttf('Score {score}', { score: summary.score.toFixed(1) }),
+        });
+        this.renderParallelStrip(panel, settings);
+    }
+
+    /** Top panel of each side column: frequently used actions / tools. */
+    private renderQuickPanel(side: HTMLElement, which: 'left' | 'right', settings: Settings): void {
+        const panel = side.createDiv({ cls: 'ft-quick-panel' });
+        const head = panel.createDiv({ cls: 'ft-quadrant-head' });
+        head.createSpan({ cls: 'ft-quadrant-label', text: tt(which === 'left' ? 'Quick actions' : 'Tools') });
+        if (which === 'left') {
+            const body = panel.createDiv({ cls: 'ft-quick-body' });
+            const row = body.createDiv({ cls: 'ft-quick-row' });
+            this.renderQuickTiles(row);
+            this.renderUrgentButton(body);
+        } else {
+            const finishBadge = panel.createDiv({ cls: 'ft-finish-badge' });
+            this.live.flag = finishBadge;
+            const summary = summarizeDoneBlocks(this.plugin.state.tower, settings, elapsedDaySec(Date.now()));
+            const standard = standardTargetScore(settings);
+            const bar = panel.createDiv({ cls: 'ft-mix-bar' });
+            bar.setAttr('data-tip', standard > 0
+                ? ttf('24h standard: {hours}h of {quadrant} + {dailyHours}h daily = {score} points', {
+                    hours: settings.standardHours,
+                    quadrant: quadrantLabel('q2'),
+                    dailyHours: Math.max(0, 24 - settings.standardHours),
+                    score: Math.round(standard),
+                })
+                : tt('Standard target disabled (Important, not urgent score is 0)'));
+            const fill = bar.createDiv({ cls: 'ft-mix-bar-fill' });
+            const pct = standard > 0 ? Math.min(100, (summary.score / standard) * 100) : 0;
+            fill.setCssStyles({ width: `${pct}%`, backgroundColor: summary.mixedColor ?? '#9aa0a6' });
+            bar.createSpan({
+                cls: 'ft-mix-bar-label',
+                text: standard > 0
+                    ? ttf('Score {score} / {target}', { score: summary.score.toFixed(1), target: Math.round(standard) })
+                    : ttf('Score {score}', { score: summary.score.toFixed(1) }),
+            });
+            const body = panel.createDiv({ cls: 'ft-quick-body' });
+            const row = body.createDiv({ cls: 'ft-quick-row' });
+            const add = row.createEl('button', { cls: 'mod-cta ft-btn ft-quick-tile', text: tt('New event') });
+            add.addEventListener('click', () => {
+                new AddBlockModal(this.app, this.plugin, { mode: 'add', quadrant: 'q2' }).open();
+            });
+            const copy = row.createEl('button', { cls: 'ft-btn ft-quick-tile', text: tt('Copy MD') });
+            copy.addEventListener('click', () => { void this.exportToday(); });
+            const stats = row.createEl('button', { cls: 'ft-btn ft-quick-tile', text: tt('Statistics') });
+            stats.addEventListener('click', () => { void this.plugin.openStats(); });
+            const presets = row.createEl('button', { cls: 'ft-btn ft-quick-tile', text: tt('Presets') });
+            presets.addEventListener('click', () => { new PresetModal(this.app, this.plugin).open(); });
+            this.renderParallelStrip(panel, settings);
+        }
     }
 
     private renderQuadrant(
@@ -1755,56 +1990,11 @@ export class FakeTimeView extends ItemView {
         now: number,
     ): void {
         const column = body.createDiv({ cls: 'ft-tower-column' });
-        const head = column.createDiv({ cls: 'ft-tower-head' });
-        const headLeft = head.createDiv({ cls: 'ft-tower-head-left' });
-        headLeft.createSpan({ cls: 'ft-tower-title', text: tt('Main tower') });
-        headLeft.createSpan({ cls: 'ft-tower-done-total', text: ttf('Done {duration}', { duration: formatShortDuration(summary.focusSec) }) });
-        const nav = head.createDiv({ cls: 'ft-tower-nav' });
-        const undoBtn = nav.createEl('button', {
-            cls: 'ft-icon-btn ft-btn-undo',
-            attr: { 'data-tip': tt('Undo last action (Ctrl+Z)') },
-        });
-        setIcon(undoBtn, 'undo-2');
-        setAccessibleName(undoBtn, tt('Undo last action (Ctrl+Z)'));
-        undoBtn.disabled = !this.plugin.canUndo();
-        undoBtn.addEventListener('click', () => { void this.plugin.undoLast(); });
-        this.live.undoBtn = undoBtn;
-        const prevBtn = nav.createEl('button', {
-            cls: 'ft-icon-btn ft-btn-prev-planned',
-            attr: { 'data-tip': tt('Previous reserved block') },
-        });
-        setIcon(prevBtn, 'chevron-down');
-        setAccessibleName(prevBtn, tt('Previous reserved block'));
-        prevBtn.addEventListener('click', () => this.jumpPlanned('prev'));
-        const nextBtn = nav.createEl('button', {
-            cls: 'ft-icon-btn ft-btn-next-planned',
-            attr: { 'data-tip': tt('Next reserved block') },
-        });
-        setIcon(nextBtn, 'chevron-up');
-        setAccessibleName(nextBtn, tt('Next reserved block'));
-        this.live.prevNav = prevBtn;
-        this.live.nextNav = nextBtn;
-        nextBtn.addEventListener('click', () => this.jumpPlanned('next'));
-        const nowBtn = nav.createEl('button', {
-            cls: 'ft-icon-btn ft-btn-now',
-            attr: { 'data-tip': tt('Center on now') },
-        });
-        setIcon(nowBtn, 'crosshair');
-        setAccessibleName(nowBtn, tt('Center on now'));
-        nowBtn.addEventListener('click', () => {
-            this.userScrolled = false;
-            this.scrollToNow(true);
-        });
-
-        const emergencyBar = column.createDiv({ cls: 'ft-emergency-bar' });
-        const urgentButton = emergencyBar.createEl('button', {
-            cls: 'ft-btn ft-btn-urgent ft-tower-urgent',
-            text: tt('Urgent placeholder'),
-            attr: {
-                'data-tip': tt('Start urgent placeholder immediately: pauses the current block, times open-ended with no title, and asks for title + category when you finish (right-click blank tower space also works)'),
-            },
-        });
-        urgentButton.addEventListener('click', () => { void this.plugin.startUrgentPlaceholder(); });
+        // Only the current running block box sits above the tower; everything
+        // else (urgent button, finish badge) lives in the side panels.
+        this.renderHeader(column, schedule, summary, settings, true);
+        const navRail = column.createDiv({ cls: 'ft-tower-nav-rail' });
+        this.renderTowerNav(navRail);
 
         const dayStartMs = startOfLocalDay(now);
         const dayEndMs = nextLocalMidnight(now);
@@ -1821,8 +2011,8 @@ export class FakeTimeView extends ItemView {
             }
             const earliest = starts.length > 0 ? Math.min(...starts) : now - 2 * 3600 * 1000;
             bottomMs = Math.max(dayStartMs, Math.min(earliest - 30 * 60 * 1000, now - 90 * 60 * 1000));
-            topMs = Math.max(now + 2 * 3600 * 1000, (schedule.finishAt ?? now) + 45 * 60 * 1000);
-            if (topMs - bottomMs < 4 * 3600 * 1000) topMs = bottomMs + 4 * 3600 * 1000;
+            topMs = Math.max(now + 3 * 3600 * 1000, (schedule.finishAt ?? now) + 60 * 60 * 1000);
+            if (topMs - bottomMs < 5 * 3600 * 1000) topMs = bottomMs + 5 * 3600 * 1000;
         }
         this.timelineTopMs = topMs;
         this.timelineNowMs = now;
@@ -1870,14 +2060,21 @@ export class FakeTimeView extends ItemView {
             }
         }
 
+        const watchRail = tower.createDiv({ cls: 'ft-watch-rail' });
+        for (const watch of this.plugin.state.parallel ?? []) {
+            const dot = watchRail.createDiv({ cls: 'ft-watch-dot' });
+            dot.setCssStyles({ backgroundColor: quadrantColor(settings, watch.quadrant) });
+            dot.setAttr('data-tip', watch.title === 'Untitled' ? tt('Untitled') : watch.title);
+            dot.addEventListener('click', () => { void this.plugin.startParallelHandling(watch.id); });
+        }
+        const geometry = this.towerGeometry(tower.clientWidth || 600);
+        // Daily bricks only describe time already lived through, never the future plan.
+        this.renderDailyBlocks(tower, schedule, settings, bottomMs, Math.min(this.timelineTopMs, now), geometry);
         for (const block of this.plugin.state.tower) {
             if (this.isIgnoredShortBlock(block, settings)) continue;
             this.renderTowerBlock(tower, block, schedule, summary, settings);
         }
-        this.renderChainGroups(tower, schedule, settings);
-        const flag = tower.createDiv({ cls: 'ft-flag' });
-        this.live.flag = flag;
-
+        this.renderChainGroups(tower, schedule, settings, geometry);
         const nowLine = tower.createDiv({ cls: 'ft-now-line' });
         const nowLabel = nowLine.createSpan({ cls: 'ft-now-label' });
         this.live.nowLine = nowLine;
@@ -1954,29 +2151,6 @@ export class FakeTimeView extends ItemView {
             }
             this.handleTowerDrop(event, drag, schedule);
         });
-
-        // Height meter compared to the daily standard height.
-        const standard = standardTargetScore(settings);
-        const meter = towerBody.createDiv({ cls: 'ft-meter' });
-        meter.setAttr('data-tip', standard > 0
-            ? ttf('24h standard: {hours}h of {quadrant} + {dailyHours}h daily = {score} points', {
-                hours: settings.standardHours,
-                quadrant: quadrantLabel('q2'),
-                dailyHours: Math.max(0, 24 - settings.standardHours),
-                score: Math.round(standard),
-            })
-            : tt('Standard target disabled (Important, not urgent score is 0)'));
-        meter.createDiv({
-            cls: 'ft-meter-label',
-            text: standard > 0 ? ttf('Target {score}', { score: Math.round(standard) }) : tt('Target off'),
-        });
-        const track = meter.createDiv({ cls: 'ft-meter-track' });
-        const fill = track.createDiv({ cls: 'ft-meter-fill' });
-        const fillPct = standard > 0 ? Math.min(100, (summary.score / standard) * 100) : 0;
-        fill.setCssStyles({ height: `${fillPct}%` });
-        fill.setCssStyles({ backgroundColor: summary.mixedColor ?? '#9aa0a6' });
-        if (standard > 0) track.createDiv({ cls: 'ft-meter-target' });
-        meter.createDiv({ cls: 'ft-meter-value', text: summary.score.toFixed(1) });
 
         const dropPlanned = column.createDiv({ cls: 'ft-drop-planned', text: tt('Drag a card onto a blank gap to record it, or here to reserve it') });
         dropPlanned.addEventListener('dragover', (event) => {
@@ -2279,7 +2453,6 @@ export class FakeTimeView extends ItemView {
             el.setCssProps({ '--ft-block-color': BREAK_COLOR });
         }
         if (isPending) el.setCssProps({ '--ft-block-color': URGENT_COLOR });
-        el.setCssProps({ '--ft-axis-bg': 'transparent' });
 
         let progressEl: HTMLElement | undefined;
 
@@ -2289,24 +2462,25 @@ export class FakeTimeView extends ItemView {
             const iconSpan = titleWrap.createSpan({ cls: 'ft-block-icon', attr: { 'aria-hidden': 'true' } });
             setIcon(iconSpan, block.kind === 'shortBreak' ? 'coffee' : 'moon');
         }
-        titleWrap.createSpan({ cls: 'ft-block-title', text: blockLabel(block) });
+        const titleEl = titleWrap.createSpan({ cls: 'ft-block-title', text: blockLabel(block) });
+        titleEl.setAttr('title', blockLabel(block));
 
         const badge = row.createSpan({ cls: 'ft-block-badge' });
         let timerEl: HTMLElement | undefined;
         let timeEl: HTMLElement | undefined;
         let metaEl: HTMLElement | undefined;
         if (status === 'current') {
-            timerEl = badge.createSpan({ cls: 'ft-block-timer' });
+            timerEl = badge.createSpan({ cls: 'ft-block-timer ft-time-pill' });
             this.live.currentBlockTimer = timerEl;
         } else if (status === 'planned') {
             timerEl = badge.createSpan({ cls: 'ft-block-duration', text: ttf('Planned {duration}', { duration: formatShortDuration(block.plannedSec) }) });
             timeEl = badge.createSpan({
-                cls: 'ft-block-time',
+                cls: 'ft-block-time ft-time-pill',
                 text: timing ? clockRangeText(timing.start, timing.end) : '',
             });
         } else if (status === 'done') {
             badge.createSpan({
-                cls: 'ft-block-badge-text',
+                cls: 'ft-block-badge-text ft-time-pill',
                 text: ttf('Actual {duration}', { duration: formatShortDuration(block.actualSec ?? 0) }),
             });
             if (isParallelDone) badge.createSpan({ cls: 'ft-block-parallel-tag', text: tt('Parallel') });
@@ -2532,8 +2706,6 @@ export class FakeTimeView extends ItemView {
             this.live.flag.setText(schedule.finishAt ? `⚑ ${finishText}` : finishText);
             this.live.flag.toggleClass('has-finish', schedule.finishAt !== null);
             this.live.flag.toggleClass('is-empty-flag', schedule.finishAt === null);
-            const flagTop = schedule.finishAt ? this.timeToY(schedule.finishAt) : 4;
-            this.live.flag.setCssStyles({ top: `${Math.round(flagTop)}px` });
         }
 
         if (this.live.nowLine) {
@@ -2548,7 +2720,7 @@ export class FakeTimeView extends ItemView {
 
         this.renderCurrentBlockState(schedule);
         this.updateParallelStripLive();
-        if (this.towerEl) this.renderChainGroups(this.towerEl, schedule, settings);
+        if (this.towerEl) this.renderChainGroups(this.towerEl, schedule, settings, this.towerGeometry(this.towerEl.clientWidth || 600));
 
         if (this.live.prevNav) this.live.prevNav.disabled = !this.hasPlannedInDirection('prev');
         if (this.live.nextNav) this.live.nextNav.disabled = !this.hasPlannedInDirection('next');
@@ -3009,6 +3181,11 @@ export class FakeTimeView extends ItemView {
     private observeLayout(body: HTMLElement): void {
         this.resizeObserver?.disconnect();
         const observer = new ResizeObserver(() => {
+            const compact = this.contentEl.clientWidth > 0 && this.contentEl.clientWidth <= 620;
+            if (this.resizeCompact !== null && compact !== this.resizeCompact) {
+                this.render();
+                return;
+            }
             if (this.lineFrame !== null) this.win().cancelAnimationFrame(this.lineFrame);
             this.lineFrame = this.win().requestAnimationFrame(() => {
                 this.lineFrame = null;

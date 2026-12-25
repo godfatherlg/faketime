@@ -1450,37 +1450,64 @@ export interface BreakReminderState {
 
 /**
  * Visual-only break suggestion computed from recorded focus work since the last
- * break. Any recorded focus work counts (all quadrants, parallel handling,
- * backfills); pauses and idle time do not. Short breaks increment the cycle, a
- * long break resets it, and every `longBreakEvery` suggestion becomes long.
+ * rest. Any recorded focus work counts (all quadrants, parallel handling,
+ * backfills); pauses and idle time do not. An idle gap of at least
+ * `shortBreakMin` counts as a short rest (advances the cycle), and one of at
+ * least `longBreakMin` counts as a long rest (resets the cycle); shorter gaps
+ * are just task switches and keep accumulating. Every `longBreakEvery` short
+ * rests, the next suggestion becomes a long break.
  */
 export function breakReminderState(state: FtState, settings: Settings, now: number): BreakReminderState {
     const thresholdSec = Math.max(1, Math.round(settings.breakReminderMin || 25)) * 60;
     const every = Math.min(8, Math.max(2, Math.round(settings.longBreakEvery || 3)));
+    const shortBreakSec = Math.max(1, Math.round(settings.shortBreakMin || 5)) * 60;
+    const longBreakSec = Math.max(1, Math.round(settings.longBreakMin || 15)) * 60;
+    const shortRestMs = Math.min(shortBreakSec, longBreakSec) * 1000;
+    const longRestMs = Math.max(shortBreakSec, longBreakSec) * 1000;
+    const classifyGap = (gapMs: number): 'short' | 'long' | null =>
+        gapMs >= longRestMs ? 'long' : gapMs >= shortRestMs ? 'short' : null;
+    const applyIdleGap = (gapMs: number): void => {
+        const rest = classifyGap(gapMs);
+        if (!rest) return;
+        workSec = 0;
+        shortBreaksSinceLong = rest === 'long' ? 0 : shortBreaksSinceLong + 1;
+    };
+
     const chronological = state.tower
         .filter((block) => block.status === 'done')
         .slice()
         .sort((a, b) => (a.startedAt ?? 0) - (b.startedAt ?? 0));
-    let lastBreakEnd = -Infinity;
-    let shortBreaksSinceLong = 0;
-    for (const block of chronological) {
-        if (block.kind === 'focus') continue;
-        const end = block.endedAt ?? block.startedAt ?? 0;
-        if (end > lastBreakEnd) {
-            lastBreakEnd = end;
-            shortBreaksSinceLong = block.kind === 'longBreak' ? 0 : shortBreaksSinceLong + 1;
-        }
-    }
-    let workSec = 0;
-    for (const block of chronological) {
-        if (block.kind !== 'focus') continue;
-        if ((block.startedAt ?? 0) >= lastBreakEnd) workSec += Math.max(0, block.actualSec ?? 0);
-    }
     const current = state.tower.find((block) => block.status === 'current');
+
+    let shortBreaksSinceLong = 0;
+    let workSec = 0;
+    let lastEnd: number | null = null;
+    for (const block of chronological) {
+        const start = block.startedAt ?? 0;
+        const end = block.endedAt ?? start;
+        if (block.kind !== 'focus') {
+            // Any idle time before a formal break belongs to that break; do not double-count.
+            workSec = 0;
+            lastEnd = lastEnd === null ? end : Math.max(lastEnd, end);
+            shortBreaksSinceLong = block.kind === 'longBreak' ? 0 : shortBreaksSinceLong + 1;
+            continue;
+        }
+        if (start > 0 && lastEnd !== null) applyIdleGap(start - lastEnd);
+        workSec += Math.max(0, block.actualSec ?? 0);
+        lastEnd = lastEnd === null ? end : Math.max(lastEnd, end);
+    }
+
     if (current && current.kind !== 'focus') {
         return { workSinceBreakSec: 0, shortBreaksSinceLong, due: null };
     }
-    if (current) workSec += Math.max(0, currentElapsedSec(current, now));
+    if (current) {
+        const start = current.runningSince ?? now;
+        if (start > 0 && lastEnd !== null) applyIdleGap(start - lastEnd);
+        workSec += Math.max(0, currentElapsedSec(current, now));
+    } else if (lastEnd !== null) {
+        applyIdleGap(now - lastEnd);
+    }
+
     const due: 'short' | 'long' | null = !settings.breakReminderEnabled || workSec < thresholdSec
         ? null
         : shortBreaksSinceLong >= every - 1 ? 'long' : 'short';
@@ -1693,9 +1720,10 @@ export function archiveIfNeeded(
     if (state.dayKey === today) return false;
     // System clock / timezone moved backward: never wipe or re-date the board.
     if (state.dayKey > today) return false;
-    // Never force-close the day at midnight while a task is still running.
-    // Rollover happens only when nothing is being timed any more.
+    // Never force-close the day at midnight while a task is still running or
+    // a parallel watch is still unfinished.
     if (state.tower.some((block) => block.status === 'current')) return false;
+    if ((state.parallel ?? []).length > 0) return false;
 
     const nextMidnight = localMidnightMs(state.dayKey, true);
     if (!Number.isFinite(nextMidnight)) {
@@ -1806,6 +1834,8 @@ export function archiveIfNeeded(
 export function rolloverDoneOnly(state: FtState, settings: Settings, now: number): boolean {
     const today = dateKey(now);
     if (!state.dayKey || state.dayKey >= today) return false;
+    // Wait until every parallel watch has been finished before advancing the day.
+    if ((state.parallel ?? []).length > 0) return false;
     const { done, current, planned } = splitTower(state.tower);
     const chronologicalDone = done.slice().sort((a, b) => (a.startedAt ?? 0) - (b.startedAt ?? 0));
     if (chronologicalDone.length > 0) {

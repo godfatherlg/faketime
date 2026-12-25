@@ -8,8 +8,10 @@ export const DEFAULT_COLORS: Record<Quadrant, string> = {
 };
 
 export const DEFAULT_STANDARD_HOURS = 8;
-export const BREAK_COLOR = '#6b8f9e';
-export const DAILY_COLOR = '#a38f77';
+/** Muted gray-green at weight 0.3, between Q4 (0.1) and Q3 (0.5); never enters the mixed color. */
+export const REST_COLOR = '#658c89';
+export const BREAK_COLOR = REST_COLOR;
+export const DAILY_COLOR = REST_COLOR;
 export const URGENT_COLOR = '#b45309';
 export const DEFAULT_DAILY_SCORE = 0.3;
 export const OVERTIME_PROMPT_THRESHOLD_SEC = 60;

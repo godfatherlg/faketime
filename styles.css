@@ -11,12 +11,16 @@
     height: 100%;
 }
 
+.ft-bottom-spacer {
+    display: none;
+}
+
 .ft-root {
     display: flex;
     flex-direction: column;
-    gap: 10px;
+    gap: 6px;
     height: 100%;
-    padding: 12px 16px;
+    padding: 6px 12px;
     box-sizing: border-box;
     overflow: hidden;
 }
@@ -26,8 +30,8 @@
 .ft-header {
     display: flex;
     flex-direction: column;
-    gap: 8px;
-    padding: 10px 12px;
+    gap: 5px;
+    padding: 6px 10px;
     background: var(--background-secondary);
     border: 1px solid var(--background-modifier-border);
     border-radius: 10px;
@@ -188,8 +192,8 @@
 .ft-current-card {
     display: flex;
     align-items: center;
-    gap: 12px;
-    padding: 8px 10px;
+    gap: 10px;
+    padding: 5px 8px;
     border-radius: 8px;
     background: var(--background-primary);
     border: 1px solid var(--background-modifier-border);
@@ -389,6 +393,7 @@
 .ft-body {
     position: relative;
     flex: 1;
+    height: 100%;
     min-height: 0;
     display: grid;
     grid-template-columns: minmax(150px, 1.08fr) minmax(235px, 1fr) minmax(150px, 1.08fr);
@@ -512,6 +517,118 @@
     padding: 1px;
     z-index: 1;
     overscroll-behavior: contain;
+}
+
+.ft-quick-panel {
+    display: flex;
+    flex-direction: column;
+    flex: none;
+    height: 128px;
+    box-sizing: border-box;
+    border: 1px solid var(--background-modifier-border);
+    border-radius: 8px;
+    background: var(--background-secondary);
+    padding: 4px 8px;
+    overflow: visible;
+}
+
+.ft-quick-row {
+    display: flex;
+    gap: 8px;
+    flex: 1;
+    min-width: 0;
+    justify-content: center;
+}
+
+.ft-quick-body {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 12px;
+    flex: 1;
+    min-height: 0;
+}
+
+.ft-quick-tile {
+    flex: 0 0 56px;
+    width: 56px;
+    height: 52px;
+    padding: 2px;
+    font-size: 0.72em;
+    line-height: 1.15;
+    text-align: center;
+    white-space: normal;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 10px;
+}
+
+.ft-quick-urgent {
+    flex: 0 0 56px;
+    height: 56px;
+    border-radius: 12px;
+    font-size: 0.78em;
+    font-weight: 700;
+    line-height: 1.15;
+    padding: 4px;
+    text-align: center;
+    white-space: normal;
+}
+
+.ft-quick-panel .ft-parallel-strip {
+    max-height: 36px;
+    overflow-y: auto;
+}
+
+.ft-tower-column {
+    position: relative;
+}
+
+.ft-tower-nav-rail {
+    position: absolute;
+    right: 2px;
+    top: 50%;
+    transform: translateY(-50%);
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    z-index: 6;
+    padding: 3px;
+    border: 1px solid var(--background-modifier-border);
+    border-radius: 8px;
+    background: var(--background-primary);
+    box-shadow: var(--shadow-s);
+}
+
+.ft-finish-badge {
+    text-align: center;
+    font-size: 0.76em;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    color: var(--text-normal);
+    padding: 2px 4px;
+    margin-bottom: 3px;
+    border-radius: 5px;
+    background: var(--background-primary);
+}
+
+.ft-finish-badge.is-empty-flag {
+    color: var(--text-faint);
+}
+
+.ft-header.is-compact {
+    padding: 0 0 4px;
+    gap: 4px;
+    background: transparent;
+    border: none;
+    border-radius: 0;
+}
+
+.ft-current-card.is-compact {
+    padding: 3px 6px;
+    gap: 6px;
+    font-size: 0.9em;
 }
 
 .ft-quadrant {
@@ -796,8 +913,8 @@
 
 .ft-hour-label {
     position: absolute;
-    left: 0;
-    width: 38px;
+    left: 2px;
+    width: 30px;
     text-align: right;
     transform: translateY(-50%);
     font-size: 0.72em;
@@ -809,7 +926,7 @@
 
 .ft-hour-line {
     position: absolute;
-    left: 42px;
+    left: 32px;
     right: 0;
     height: 0;
     border-top: 1px dashed var(--background-modifier-border);
@@ -823,6 +940,32 @@
     opacity: 0.32;
 }
 
+.ft-block.ft-daily-visual {
+    background: color-mix(in srgb, var(--ft-block-color, #658c89) 42%, var(--background-primary));
+    border-radius: 0;
+    pointer-events: none;
+    cursor: default;
+    z-index: 0;
+}
+
+.ft-watch-rail {
+    position: absolute;
+    right: 32px;
+    top: 34px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    z-index: 1;
+}
+
+.ft-watch-dot {
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    cursor: pointer;
+    box-shadow: 0 0 0 1px var(--background-primary);
+}
+
 .ft-hour-label.is-major {
     color: var(--text-muted);
     font-weight: 600;
@@ -830,7 +973,7 @@
 
 .ft-hour-half {
     position: absolute;
-    left: 36px;
+    left: 32px;
     width: 6px;
     height: 0;
     border-top: 1px solid var(--text-faint);
@@ -1147,56 +1290,31 @@
     font-variant-numeric: tabular-nums;
 }
 
-.ft-meter {
-    width: 64px;
-    flex-shrink: 0;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    gap: 3px;
-    padding: 2px 0 4px;
-}
-
-.ft-meter-label {
-    font-size: 0.62em;
-    color: var(--text-muted);
-    text-align: center;
-    line-height: 1.2;
-    font-variant-numeric: tabular-nums;
-}
-
-.ft-meter-track {
+.ft-mix-bar {
     position: relative;
-    flex: 1;
-    width: 14px;
-    margin: 5px 0;
-    border-radius: 99px;
+    height: 14px;
+    border-radius: 5px;
     background: var(--background-modifier-border);
-    overflow: visible;
+    overflow: hidden;
+    margin-bottom: 6px;
 }
 
-.ft-meter-fill {
+.ft-mix-bar-fill {
     position: absolute;
     left: 0;
-    right: 0;
-    bottom: 0;
-    border-radius: 99px;
-    transition: height 0.3s ease;
-    min-height: 2px;
-}
-
-.ft-meter-target {
-    position: absolute;
-    left: -5px;
-    right: -5px;
     top: 0;
-    border-top: 2px dashed var(--text-normal);
-    opacity: 0.6;
+    bottom: 0;
+    min-width: 2px;
+    opacity: 0.75;
 }
 
-.ft-meter-value {
-    font-size: 0.72em;
-    font-weight: 700;
+.ft-mix-bar-label {
+    position: relative;
+    display: block;
+    text-align: center;
+    font-size: 0.7em;
+    font-weight: 600;
+    line-height: 16px;
     font-variant-numeric: tabular-nums;
     color: var(--text-normal);
 }
@@ -1775,7 +1893,7 @@
 
 @container faketime (max-width: 620px) {
     .ft-root {
-        padding: 8px;
+        padding: 8px 8px 28px;
         gap: 8px;
         overflow-y: auto;
     }
@@ -1790,7 +1908,9 @@
     }
 
     .ft-current-card {
-        gap: 6px;
+        flex-direction: column;
+        align-items: stretch;
+        gap: 4px;
         padding: 6px 8px;
     }
 
@@ -1801,25 +1921,49 @@
         min-width: 0;
     }
 
-    .ft-current-main {
-        min-width: 120px;
+    .ft-current-main,
+    .ft-current-timer-row {
+        min-width: 0;
+        display: flex;
+        flex-wrap: wrap;
+        align-items: baseline;
+        gap: 4px 8px;
+    }
+
+    .ft-current-timer-row {
+        flex-wrap: nowrap;
+        gap: 6px;
+    }
+
+    .ft-current-meta {
+        margin-left: 0;
+        flex-basis: auto;
+        white-space: nowrap;
     }
 
     .ft-body {
         flex: none;
+        height: auto;
         display: grid;
-        grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+        grid-template-columns: minmax(0, 1fr);
+        grid-template-rows: auto auto;
         grid-template-areas:
-            "tower tower"
-            "left right";
-        gap: 8px;
+            "tower"
+            "side";
+        gap: 6px;
+    }
+
+    .ft-side-compact {
+        grid-area: side;
     }
 
     .ft-side {
         min-height: 0;
+        max-height: none;
         padding: 0;
         overflow-y: visible;
-        gap: 8px;
+        overscroll-behavior: auto;
+        gap: 6px;
     }
 
     .ft-side-left {
@@ -1832,12 +1976,26 @@
 
     .ft-tower-column {
         grid-area: tower;
-        min-height: 220px;
-        max-height: 46vh;
+        min-height: 62vh;
+        max-height: 75vh;
     }
 
     .ft-tower-scroll {
         min-height: 0;
+    }
+
+    .ft-hour-line,
+    .ft-hour-half {
+        left: 26px;
+    }
+
+    .ft-hour-label {
+        width: 24px;
+        font-size: 0.65em;
+    }
+
+    .ft-watch-rail {
+        right: 26px;
     }
 
     .ft-tree-lines {
@@ -1848,13 +2006,101 @@
         overscroll-behavior: auto;
     }
 
-    .ft-quadrant {
-        flex: none;
-        min-height: 110px;
-        max-height: none;
+    .ft-quick-panel {
+        height: auto;
     }
 
-    .ft-quadrant-list,
+    /* Sidebar tower bricks: wrap title, prioritize the large planned time,
+       drop secondary meta, and progressively hide text on small bricks. */
+    .ft-block {
+        padding: 2px 6px;
+    }
+
+    .ft-block-row {
+        flex-direction: column-reverse;
+        align-items: flex-start;
+        gap: 3px;
+    }
+
+    .ft-block.is-compact .ft-block-row,
+    .ft-block.is-tiny .ft-block-row {
+        width: 100%;
+        align-items: flex-start;
+        justify-content: flex-start;
+    }
+
+    .ft-block-title-wrap {
+        flex: none;
+        width: 100%;
+    }
+
+    .ft-block-badge {
+        max-width: 100%;
+        flex-wrap: wrap;
+    }
+
+    .ft-block-title {
+        display: -webkit-box;
+        -webkit-line-clamp: 2;
+        -webkit-box-orient: vertical;
+        white-space: normal;
+        overflow-wrap: anywhere;
+        line-height: 1.2;
+    }
+
+    .ft-block-meta,
+    .ft-block.has-planned-time .ft-block-duration {
+        display: none;
+    }
+
+    .ft-block.has-planned-time .ft-block-time {
+        font-size: 1.25em;
+        padding: 0 4px;
+    }
+
+    .ft-block.is-compact .ft-block-title,
+    .ft-block.is-tiny .ft-block-title {
+        display: none;
+    }
+
+    .ft-pool-card-top {
+        flex-wrap: wrap;
+        gap: 2px 6px;
+    }
+
+    .ft-pool-title {
+        white-space: normal;
+        overflow-wrap: anywhere;
+        line-height: 1.25;
+    }
+
+    .ft-pool-minutes {
+        font-size: 0.8em;
+        font-weight: 600;
+    }
+
+    .ft-card-actions {
+        gap: 3px;
+    }
+
+    .ft-card-actions .ft-mini-btn {
+        padding: 1px 5px;
+        font-size: 0.68em;
+    }
+
+    .ft-quadrant {
+        flex: none;
+        min-height: 160px;
+        max-height: 52vh;
+    }
+
+    .ft-quadrant-list {
+        max-height: none;
+        min-height: 120px;
+        overflow-y: auto;
+        overscroll-behavior: auto;
+    }
+
     .ft-preset-shelf {
         max-height: none;
         overflow-y: visible;
@@ -1869,10 +2115,6 @@
 
     .ft-palette-title {
         max-width: 96px;
-    }
-
-    .ft-meter {
-        width: 50px;
     }
 
     .ft-preset-shelf {
@@ -1913,17 +2155,9 @@
         padding: 2px 6px;
     }
 
-    .ft-body {
-        grid-template-columns: minmax(0, 1fr);
-        grid-template-areas:
-            "tower"
-            "left"
-            "right";
-    }
-
     .ft-tower-column {
-        min-height: 200px;
-        max-height: 40vh;
+        min-height: 60vh;
+        max-height: 75vh;
     }
 
     .ft-quadrant {
@@ -1941,10 +2175,6 @@
 
     .ft-detail-hint {
         display: none;
-    }
-
-    .ft-meter {
-        width: 42px;
     }
 
     .ft-preset-shelf {
@@ -2187,7 +2417,7 @@
     font-size: 0.95em;
 }
 
-/* 0.3.4: symmetric tower axis: left 44px ruler/waterway gutter matches right 44px (block gap 6 + 38px meter) */
+/* Symmetric tower gutters: left ruler 32 + 2-slot breathing 40 + channel 20 = 92px; right 3 parallel slots 60 + ruler 32 = 92px */
 .ft-tower-head {
     justify-content: center;
     gap: 12px;
@@ -2197,14 +2427,6 @@
 }
 .ft-tower-scroll {
     padding: 0 0 8px 0;
-}
-.ft-meter {
-    width: 38px;
-    padding-left: 0;
-    padding-right: 0;
-}
-.ft-meter-label {
-    font-size: 0.56em;
 }
 .ft-tower-scroll {
     scrollbar-gutter: stable both-edges;
@@ -2240,3 +2462,117 @@
 
 .ft-block.is-slab .ft-block-row, .ft-block.is-slab .ft-block-title-wrap, .ft-block.is-slab .ft-block-meta, .ft-block.is-slab .ft-block-actions, .ft-block.is-slab .ft-block-badge { display: none; }
 .ft-block.is-tiny .ft-block-title-wrap { display: none; }
+
+/* Compact sidebar: leave room above Obsidian's bottom status bar / backlinks panel */
+@container faketime (max-width: 620px) {
+    .ft-root {
+        padding: 8px 8px 72px;
+        overscroll-behavior: auto;
+    }
+
+    .ft-bottom-spacer {
+        display: block;
+        flex: none;
+        height: 160px;
+    }
+}
+
+@container faketime (max-width: 340px) {
+    .ft-hour-line,
+    .ft-hour-half {
+        left: 22px;
+    }
+
+    .ft-hour-label {
+        width: 20px;
+    }
+
+    .ft-watch-rail {
+        right: 22px;
+    }
+
+    .ft-quick-panel {
+        padding: 3px 5px;
+    }
+
+    .ft-quick-body {
+        gap: 6px;
+    }
+
+    .ft-quick-row {
+        gap: 4px;
+    }
+
+    .ft-quick-tile {
+        flex: 1 1 0;
+        width: auto;
+        min-width: 0;
+        height: 44px;
+        font-size: 0.66em;
+        padding: 1px;
+    }
+
+    .ft-quick-urgent {
+        flex: 0 0 46px;
+        height: 46px;
+        font-size: 0.68em;
+    }
+
+    .ft-current-controls {
+        flex-wrap: wrap;
+    }
+}
+
+/* ---- Unified time-pill priority (all tower blocks, main + sidebar) ----
+   Title first, time capsule always prioritized; small blocks drop secondary
+   info and the title, keeping only the time capsule; thin slabs show nothing. */
+.ft-block-row,
+.ft-block-title-wrap {
+    min-width: 0;
+}
+
+.ft-block-title-wrap {
+    overflow: hidden;
+}
+
+.ft-block .ft-time-pill {
+    display: inline-flex;
+    align-items: center;
+    font-size: 1.28em;
+    font-weight: 800;
+    line-height: 1.15;
+    letter-spacing: 0.02em;
+    padding: 1px 6px;
+    border-radius: 5px;
+    background: rgba(255, 255, 255, 0.42);
+    border: 1px solid rgba(0, 0, 0, 0.16);
+    color: inherit;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+
+.ft-block .ft-block-duration {
+    font-size: 0.78em;
+    opacity: 0.72;
+}
+
+.ft-block.is-compact .ft-block-title,
+.ft-block.is-tiny .ft-block-title,
+.ft-block.is-compact .ft-block-duration,
+.ft-block.is-tiny .ft-block-duration,
+.ft-block.is-compact .ft-block-meta,
+.ft-block.is-tiny .ft-block-meta {
+    display: none;
+}
+
+.ft-block.is-compact .ft-block-badge,
+.ft-block.is-tiny .ft-block-badge {
+    display: flex;
+    font-size: 0.72em;
+}
+
+.ft-block.is-compact .ft-time-pill,
+.ft-block.is-tiny .ft-time-pill {
+    font-size: 1.08em;
+    padding: 0 4px;
+}

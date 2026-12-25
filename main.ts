@@ -118,7 +118,7 @@ export default class FakeTimePlugin extends Plugin {
         const todayKey = dateKey(now);
         if (this.state.dayKey < todayKey) {
             const hasCurrent = this.state.tower.some((block) => block.status === 'current');
-            if (!hasCurrent) {
+            if (!hasCurrent && (this.state.parallel ?? []).length === 0) {
                 if (this.settings.journalAutoSave) {
                     try {
                         await this.writeJournalFor(this.state, this.settings, false);
@@ -449,7 +449,7 @@ export default class FakeTimePlugin extends Plugin {
         const hasCurrent = this.state.tower.some((block) => block.status === 'current');
         // Midnight no longer force-closes the day: keep timing normally while a
         // task is running, and only roll over once nothing is being timed.
-        if (this.state.dayKey < todayKey && !hasCurrent) {
+        if (this.state.dayKey < todayKey && !hasCurrent && (this.state.parallel ?? []).length === 0) {
             void this.performRollover(now);
             return;
         }
@@ -670,6 +670,8 @@ export default class FakeTimePlugin extends Plugin {
         const token = ++this.sidebarSyncToken;
         const sideLeaves = this.app.workspace.getLeavesOfType(MAIN_VIEW_TYPE)
             .filter((leaf) => this.isRightSidebarLeaf(leaf));
+        // Never accumulate duplicate sidebar copies (e.g. after reload/toggle).
+        for (const extra of sideLeaves.slice(1)) extra.detach();
         if (!this.settings.sidebarView) {
             this.sidebarOpenBySetting = false;
             for (const leaf of sideLeaves) leaf.detach();
@@ -680,6 +682,12 @@ export default class FakeTimePlugin extends Plugin {
             if (!leaf) return;
             await leaf.setViewState({ type: MAIN_VIEW_TYPE, active: false });
             if (this.unloaded || token !== this.sidebarSyncToken || !this.settings.sidebarView) return;
+            // Give the sidebar a comfortable default width on first open;
+            // user resizes afterwards are left untouched.
+            try {
+                const split = this.app.workspace.rightSplit as unknown as { setSize?: (size: number) => void } | null;
+                split?.setSize?.(286.5);
+            } catch { /* layout not ready */ }
             this.app.workspace.rightSplit?.expand?.();
             void this.app.workspace.revealLeaf(leaf);
         } else {

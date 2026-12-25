@@ -340,8 +340,8 @@ describe('visual break reminders from recorded work', () => {
             doneFocus('f2', at(9, 15), 10 * 60, 'q3'),
             doneFocus('f3', at(9, 25), 5 * 60, 'q2', true),
         ];
-        expect(breakReminderState(state, settings, at(9, 40)).workSinceBreakSec).toBe(15 * 60);
-        expect(breakReminderState(state, settings, at(9, 40)).due).toBeNull();
+        expect(breakReminderState(state, settings, at(9, 30)).workSinceBreakSec).toBe(15 * 60);
+        expect(breakReminderState(state, settings, at(9, 30)).due).toBeNull();
         const current = {
             id: 'cur',
             title: 'cur',
@@ -371,17 +371,77 @@ describe('visual break reminders from recorded work', () => {
             doneBreak('s2', 'shortBreak', at(9, 55), 5 * 60),
             doneFocus('f3', at(10, 0), 25 * 60),
         ];
-        expect(breakReminderState(state, settings, at(10, 30)).due).toBe('long');
-        expect(breakReminderState(state, settings, at(10, 30)).shortBreaksSinceLong).toBe(2);
-        state.tower.push(doneBreak('l1', 'longBreak', at(10, 30), 15 * 60));
-        expect(breakReminderState(state, settings, at(10, 50)).shortBreaksSinceLong).toBe(0);
+        expect(breakReminderState(state, settings, at(10, 25)).due).toBe('long');
+        expect(breakReminderState(state, settings, at(10, 25)).shortBreaksSinceLong).toBe(2);
+        state.tower.push(doneBreak('l1', 'longBreak', at(10, 25), 15 * 60));
+        expect(breakReminderState(state, settings, at(10, 40)).shortBreaksSinceLong).toBe(0);
         state.tower.push(doneFocus('f4', at(10, 45), 25 * 60));
-        expect(breakReminderState(state, settings, at(11, 15)).due).toBe('short');
+        expect(breakReminderState(state, settings, at(11, 10)).due).toBe('short');
         state.tower.push({
             id: 'cur', title: 'Long break', kind: 'longBreak', plannedSec: 15 * 60,
-            status: 'current', runningSince: at(11, 15), elapsedSec: 0,
+            status: 'current', runningSince: at(11, 10), elapsedSec: 0,
         });
-        expect(breakReminderState(state, settings, at(11, 20)).due).toBeNull();
+        expect(breakReminderState(state, settings, at(11, 15)).due).toBeNull();
+    });
+
+    it('resets the streak after a 5-minute idle gap but keeps counting across quick task switches', () => {
+        const settings = createDefaultSettings();
+        const state = createEmptyState(at(9));
+        // 15 min + 3 min pause (switch) + 10 min = 25 min of recorded work -> short due
+        state.tower = [
+            doneFocus('f1', at(9, 0), 15 * 60, 'q1'),
+            doneFocus('f2', at(9, 18), 10 * 60, 'q2'),
+        ];
+        expect(breakReminderState(state, settings, at(9, 30)).workSinceBreakSec).toBe(25 * 60);
+        expect(breakReminderState(state, settings, at(9, 30)).due).toBe('short');
+
+        // A 6-minute gap counts as a rest: only the 10 min after it remains
+        state.tower = [
+            doneFocus('f1', at(9, 0), 15 * 60, 'q1'),
+            doneFocus('f2', at(9, 21), 10 * 60, 'q2'),
+        ];
+        expect(breakReminderState(state, settings, at(9, 35)).workSinceBreakSec).toBe(10 * 60);
+        expect(breakReminderState(state, settings, at(9, 35)).due).toBeNull();
+
+        // Idle >= 5 min after the last recorded work also resets even with no current block
+        expect(breakReminderState(state, settings, at(9, 45)).workSinceBreakSec).toBe(0);
+        state.tower.push({
+            id: 'cur', title: 'cur', kind: 'focus', quadrant: 'q1', plannedSec: 1800,
+            doneSec: 0, status: 'current', runningSince: at(9, 45), elapsedSec: 0,
+        });
+        expect(breakReminderState(state, settings, at(9, 45)).workSinceBreakSec).toBe(0);
+    });
+
+    it('classifies idle rests as short (5–14 min) or long (>=15 min) for the long-break cycle', () => {
+        const settings = createDefaultSettings();
+        const state = createEmptyState(at(9));
+        // Two short breaks already taken -> cycle at 2, next suggestion is long (every=3)
+        state.tower = [
+            doneFocus('f1', at(9, 0), 25 * 60),
+            doneBreak('s1', 'shortBreak', at(9, 25), 5 * 60),
+            doneFocus('f2', at(9, 30), 25 * 60),
+            doneBreak('s2', 'shortBreak', at(9, 55), 5 * 60),
+        ];
+        expect(breakReminderState(state, settings, at(10, 0)).shortBreaksSinceLong).toBe(2);
+
+        // A 10-minute idle rest counts as a short rest -> cycle reaches 3 -> next suggestion is long
+        state.tower.push(doneFocus('f3', at(10, 10), 25 * 60));
+        const shortRest = breakReminderState(state, settings, at(10, 35));
+        expect(shortRest.shortBreaksSinceLong).toBe(3);
+        expect(shortRest.due).toBe('long');
+
+        // A 15-minute idle rest counts as a long rest -> cycle resets to 0 -> next suggestion is short
+        state.tower = [
+            doneFocus('g1', at(9, 0), 25 * 60),
+            doneBreak('s1', 'shortBreak', at(9, 25), 5 * 60),
+            doneFocus('g2', at(9, 30), 25 * 60),
+            doneBreak('s2', 'shortBreak', at(9, 55), 5 * 60),
+            doneFocus('g3', at(10, 0), 25 * 60),
+            doneFocus('g4', at(10, 40), 25 * 60), // 15 min idle after g3
+        ];
+        const longRest = breakReminderState(state, settings, at(11, 5));
+        expect(longRest.shortBreaksSinceLong).toBe(0);
+        expect(longRest.due).toBe('short');
     });
 });
 
@@ -1613,6 +1673,11 @@ describe('parallel watch (Q2/Q3 hung on eligible Q1/Q3 main) and completed edits
         // Midnight does not archive while 夜间Q1 is still running.
         expect(archiveIfNeeded(mstate, settings, at(0, 10, 24))).toBe(false);
         pauseCurrent(mstate, at(0, 10, 24));
+        // Neither does it archive while a parallel watch is still unfinished.
+        const dayBefore = mstate.dayKey;
+        expect(archiveIfNeeded(mstate, settings, at(0, 10, 24))).toBe(false);
+        expect(mstate.dayKey).toBe(dayBefore);
+        removeParallelWatchToPool(mstate, watch.id);
         expect(archiveIfNeeded(mstate, settings, at(0, 10, 24))).toBe(true);
         expect(mstate.parallel).toEqual([]);
         expect(mstate.carryOver?.items.some((item) => item.title === '夜间Q2' && item.quadrant === 'q2')).toBe(true);

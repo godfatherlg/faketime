@@ -85,7 +85,7 @@ export class FakeTimeSettingTab extends PluginSettingTab {
                     },
                     {
                         name: tt('Minutes of work between break suggestions'),
-                        desc: tt('Reset whenever you take a short or long break; pauses and idle time are not counted.'),
+                        desc: tt('Idle gaps of at least the short/long break minutes count as a short/long rest; shorter pauses are just task switches and keep accumulating.'),
                         control: {
                             type: 'number',
                             key: 'breakReminderMin',
