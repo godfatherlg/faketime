@@ -15,6 +15,8 @@ const NUMBER_LIMITS: Record<string, { min: number; max: number }> = {
     shortBreakMin: { min: 1, max: 120 },
     longBreakMin: { min: 1, max: 240 },
     breakCooldownMin: { min: 1, max: 720 },
+    breakReminderMin: { min: 1, max: 240 },
+    longBreakEvery: { min: 2, max: 8 },
     defaultFocusMin: { min: 1, max: 1440 },
     statsDays: { min: 1, max: 30 },
     autoFollowIntervalMin: { min: 1, max: 120 },
@@ -25,6 +27,7 @@ const NUMBER_LIMITS: Record<string, { min: number; max: number }> = {
 
 const BOOLEAN_KEYS = new Set([
     'breakCooldownEnabled',
+    'breakReminderEnabled',
     'notifyOnFlash',
     'notifyOnSound',
     'autoFollowNow',
@@ -73,6 +76,35 @@ export class FakeTimeSettingTab extends PluginSettingTab {
                             max: 720,
                             step: 1,
                             disabled: () => !this.plugin.settings.breakCooldownEnabled,
+                        },
+                    },
+                    {
+                        name: tt('Suggest breaks based on recorded work'),
+                        desc: tt('All recorded focus work counts, regardless of quadrant or task. No sound or pop-up: the Short break / Long break button turns red when a break is due.'),
+                        control: { type: 'toggle', key: 'breakReminderEnabled' },
+                    },
+                    {
+                        name: tt('Minutes of work between break suggestions'),
+                        desc: tt('Reset whenever you take a short or long break; pauses and idle time are not counted.'),
+                        control: {
+                            type: 'number',
+                            key: 'breakReminderMin',
+                            min: 1,
+                            max: 240,
+                            step: 1,
+                            disabled: () => !this.plugin.settings.breakReminderEnabled,
+                        },
+                    },
+                    {
+                        name: tt('Suggest a long break every N breaks'),
+                        desc: tt('Every Nth break suggestion becomes a long-break suggestion (the others suggest a short break). Taking a long break restarts the cycle.'),
+                        control: {
+                            type: 'number',
+                            key: 'longBreakEvery',
+                            min: 2,
+                            max: 8,
+                            step: 1,
+                            disabled: () => !this.plugin.settings.breakReminderEnabled,
                         },
                     },
                 ],
@@ -402,7 +434,7 @@ export class FakeTimeSettingTab extends PluginSettingTab {
         }
         if (settings[key] === next) return;
         await this.plugin.updateSettings({ [key]: next });
-        if (key === 'breakCooldownEnabled' || key === 'autoFollowNow') this.refreshDomState();
+        if (key === 'breakCooldownEnabled' || key === 'breakReminderEnabled' || key === 'autoFollowNow') this.refreshDomState();
     }
 
     private async restoreDefaults(): Promise<void> {

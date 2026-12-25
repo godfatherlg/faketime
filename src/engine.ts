@@ -626,9 +626,20 @@ export function compactPresetSeries(state: FtState): void {
     });
     for (const [series, entries] of groups) {
         entries.sort((a, b) => a.order - b.order || a.pos - b.pos);
-        entries.forEach((entry, index) => {
-            entry.item.title = series + toChineseNumeral(index + 1);
-        });
+        const titleByOrigin = new Map<string, string>();
+        let primaryIndex = 0;
+        for (const entry of entries) {
+            const origin = 'continuationOf' in entry.item ? entry.item.continuationOf : undefined;
+            if (!origin) {
+                const title = series + toChineseNumeral(++primaryIndex);
+                entry.item.title = title;
+                titleByOrigin.set(entry.item.id, title);
+            }
+        }
+        for (const entry of entries) {
+            const origin = 'continuationOf' in entry.item ? entry.item.continuationOf : undefined;
+            if (origin && titleByOrigin.has(origin)) entry.item.title = titleByOrigin.get(origin)!;
+        }
     }
 }
 
@@ -795,6 +806,7 @@ function pauseParts(
                 chainId,
                 ...(current.noteLink ? { noteLink: current.noteLink } : {}),
                 ...seriesProps(current),
+                continuationOf: current.continuationOf ?? current.id,
             };
         }
     }
@@ -1428,6 +1440,51 @@ export function breakEligibility(
 ): BreakEligibility {
     const info = breakSequence(state, afterId);
     return eligibilityAt(info.sequence, info.insertAbs, settings);
+}
+
+export interface BreakReminderState {
+    workSinceBreakSec: number;
+    shortBreaksSinceLong: number;
+    due: 'short' | 'long' | null;
+}
+
+/**
+ * Visual-only break suggestion computed from recorded focus work since the last
+ * break. Any recorded focus work counts (all quadrants, parallel handling,
+ * backfills); pauses and idle time do not. Short breaks increment the cycle, a
+ * long break resets it, and every `longBreakEvery` suggestion becomes long.
+ */
+export function breakReminderState(state: FtState, settings: Settings, now: number): BreakReminderState {
+    const thresholdSec = Math.max(1, Math.round(settings.breakReminderMin || 25)) * 60;
+    const every = Math.min(8, Math.max(2, Math.round(settings.longBreakEvery || 3)));
+    const chronological = state.tower
+        .filter((block) => block.status === 'done')
+        .slice()
+        .sort((a, b) => (a.startedAt ?? 0) - (b.startedAt ?? 0));
+    let lastBreakEnd = -Infinity;
+    let shortBreaksSinceLong = 0;
+    for (const block of chronological) {
+        if (block.kind === 'focus') continue;
+        const end = block.endedAt ?? block.startedAt ?? 0;
+        if (end > lastBreakEnd) {
+            lastBreakEnd = end;
+            shortBreaksSinceLong = block.kind === 'longBreak' ? 0 : shortBreaksSinceLong + 1;
+        }
+    }
+    let workSec = 0;
+    for (const block of chronological) {
+        if (block.kind !== 'focus') continue;
+        if ((block.startedAt ?? 0) >= lastBreakEnd) workSec += Math.max(0, block.actualSec ?? 0);
+    }
+    const current = state.tower.find((block) => block.status === 'current');
+    if (current && current.kind !== 'focus') {
+        return { workSinceBreakSec: 0, shortBreaksSinceLong, due: null };
+    }
+    if (current) workSec += Math.max(0, currentElapsedSec(current, now));
+    const due: 'short' | 'long' | null = !settings.breakReminderEnabled || workSec < thresholdSec
+        ? null
+        : shortBreaksSinceLong >= every - 1 ? 'long' : 'short';
+    return { workSinceBreakSec: workSec, shortBreaksSinceLong, due };
 }
 
 /**

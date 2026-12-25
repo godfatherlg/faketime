@@ -94,6 +94,9 @@ export default class FakeTimePlugin extends Plugin {
     private sidebarLayoutTimer: number | null = null;
     private lastImportError: 'invalid' | 'save' | null = null;
     private audioCtx: AudioContext | null = null;
+    /** In-memory undo stack of pre-action state snapshots (current session only). */
+    private undoStack: Array<{ dayKey: string; json: string }> = [];
+    private lastSerializedState = '';
 
     getLastImportError(): 'invalid' | 'save' | null {
         return this.lastImportError;
@@ -133,6 +136,7 @@ export default class FakeTimePlugin extends Plugin {
         }
         this.lastTickAt = now;
         this.state.lastActiveAt = now;
+        this.lastSerializedState = JSON.stringify(this.state);
 
         const currentVersion = this.manifest.version;
         const isUpdate = loaded && (this.settings.lastSeenVersion === ''
@@ -394,7 +398,17 @@ export default class FakeTimePlugin extends Plugin {
         await this.enqueueSaveData(cloneData(this.buildData()));
     }
 
-    private async commit(): Promise<void> {
+    private async commit(options: { undo?: boolean } = {}): Promise<void> {
+        const json = JSON.stringify(this.state);
+        if (options.undo !== false && this.lastSerializedState && json !== this.lastSerializedState) {
+            const currentDay = this.state.dayKey;
+            const previous = this.undoStack[this.undoStack.length - 1];
+            if (!previous || previous.json !== this.lastSerializedState) {
+                this.undoStack.push({ dayKey: currentDay, json: this.lastSerializedState });
+                if (this.undoStack.length > 8) this.undoStack.shift();
+            }
+        }
+        this.lastSerializedState = json;
         this.updateStatusChip();
         this.refreshViews();
         try {
@@ -402,6 +416,30 @@ export default class FakeTimePlugin extends Plugin {
         } catch {
             this.reportSaveError();
         }
+    }
+
+    canUndo(): boolean {
+        const top = this.undoStack[this.undoStack.length - 1];
+        return Boolean(top && top.dayKey === this.state.dayKey);
+    }
+
+    async undoLast(): Promise<void> {
+        const entry = this.undoStack[this.undoStack.length - 1];
+        if (!entry) {
+            new Notice(tt('Nothing to undo'));
+            return;
+        }
+        if (entry.dayKey !== this.state.dayKey) {
+            this.undoStack = [];
+            new Notice(tt('Undo is no longer available after midnight'));
+            return;
+        }
+        this.undoStack.pop();
+        this.state = JSON.parse(entry.json) as FtState;
+        this.lastNotifiedKey = null;
+        this.lastSerializedState = entry.json;
+        await this.commit({ undo: false });
+        new Notice(tt('Undone'));
     }
 
     private onTick(): void {
@@ -419,7 +457,7 @@ export default class FakeTimePlugin extends Plugin {
             this.lastTickAt = now;
             this.lastNotifiedKey = null;
             new Notice(tt('Inactive time was excluded from tracking'));
-            void this.commit();
+            void this.commit({ undo: false });
             return;
         }
         const watchEvents = engineTickParallelWatches(this.state, now, this.lastTickAt, this.settings);
@@ -427,7 +465,7 @@ export default class FakeTimePlugin extends Plugin {
             this.lastTickAt = now;
             this.state.lastActiveAt = now;
             this.handleParallelReminderEvents(watchEvents);
-            void this.commit();
+            void this.commit({ undo: false });
             return;
         }
         this.lastTickAt = now;
@@ -452,7 +490,7 @@ export default class FakeTimePlugin extends Plugin {
             if (rolloverDoneOnly(this.state, this.settings, now)) {
                 this.lastNotifiedKey = null;
                 this.lastTickAt = now;
-                await this.commit();
+                await this.commit({ undo: false });
             }
         } finally {
             this.rolloverPending = false;
@@ -469,7 +507,7 @@ export default class FakeTimePlugin extends Plugin {
         if (rolloverDoneOnly(this.state, this.settings, now)) {
             this.lastNotifiedKey = null;
             this.lastTickAt = now;
-            await this.commit();
+            await this.commit({ undo: false });
         }
     }
 
@@ -578,16 +616,18 @@ export default class FakeTimePlugin extends Plugin {
         const el = this.statusBarEl;
         if (!el) return;
         const summary = summarizeDoneBlocks(this.state.tower, this.settings, elapsedDaySec(Date.now()));
-        el.setText(`faketime · ${ttf('Score {score}', { score: summary.score.toFixed(1) })}`);
+        el.setText(summary.score.toFixed(1));
+        el.setAttr('title', ttf('Today score: {score} (click to open the time tower)', { score: summary.score.toFixed(1) }));
         if (summary.mixedColor) {
             el.addClass('has-color');
             el.setCssStyles({
                 backgroundColor: summary.mixedColor,
                 color: contrastTextColor(summary.mixedColor),
+                borderColor: summary.mixedColor,
             });
         } else {
             el.removeClass('has-color');
-            el.setCssStyles({ backgroundColor: '', color: '' });
+            el.setCssStyles({ backgroundColor: '', color: '', borderColor: '' });
         }
     }
 
@@ -889,7 +929,7 @@ export default class FakeTimePlugin extends Plugin {
         const copy = { ...block };
         this.state.pool.splice(Math.min(index, this.state.pool.length), 0, copy);
         engineCompactPresetSeries(this.state);
-        await this.commit();
+        await this.commit({ undo: false });
     }
 
     async removePoolBlock(id: string): Promise<void> {
@@ -976,6 +1016,10 @@ export default class FakeTimePlugin extends Plugin {
     async toggleFocus(): Promise<void> {
         const current = this.state.tower.find((block) => block.status === 'current');
         if (current) {
+            if (current.openEnded && current.parallelWatchId) {
+                new Notice(tt('Parallel handling is running: use "Done for now, go back" or "Finish completely, go back" to end it'));
+                return;
+            }
             await this.pauseCurrent();
             return;
         }
@@ -1365,7 +1409,7 @@ export default class FakeTimePlugin extends Plugin {
             this.state.tower = towerBefore.map((block) => ({ ...block }));
             this.state.pool = poolBefore.map((block) => ({ ...block }));
             engineCompactPresetSeries(this.state);
-            await this.commit();
+            await this.commit({ undo: false });
         });
     }
 
@@ -1406,7 +1450,7 @@ export default class FakeTimePlugin extends Plugin {
                 this.state.tower.unshift(copy);
             }
             engineCompactPresetSeries(this.state);
-            await this.commit();
+            await this.commit({ undo: false });
         });
     }
 
@@ -1430,7 +1474,7 @@ export default class FakeTimePlugin extends Plugin {
                 if (anchor) this.state.tower.splice(this.state.tower.indexOf(anchor), 0, copy);
                 else this.state.tower.push(copy);
                 engineCompactPresetSeries(this.state);
-                await this.commit();
+                await this.commit({ undo: false });
             });
         }
     }
@@ -1515,7 +1559,7 @@ export default class FakeTimePlugin extends Plugin {
             }
             if (this.settings.presets.some((preset) => preset.id === removed.id)) return;
             this.settings.presets.splice(Math.min(index, this.settings.presets.length), 0, removed);
-            await this.commit();
+            await this.commit({ undo: false });
             onRestored?.();
         });
     }

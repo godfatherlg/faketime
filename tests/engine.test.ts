@@ -6,6 +6,7 @@ import {
     archiveIfNeeded,
     rolloverDoneOnly,
     breakEligibility,
+    breakReminderState,
     completeCurrent,
     createEmptyState,
     planExtraBlock,
@@ -303,6 +304,84 @@ describe('break blocks', () => {
         expect(paused.plannedRemainder).toBeNull();
         expect(state.pool).toHaveLength(0);
         expect(state.tower[0].actualSec).toBe(120);
+    });
+});
+
+describe('visual break reminders from recorded work', () => {
+    const doneFocus = (id: string, startMs: number, sec: number, quadrant: Quadrant = 'q2', parallel = false) => ({
+        id,
+        title: id,
+        kind: 'focus' as const,
+        quadrant,
+        plannedSec: sec,
+        actualSec: sec,
+        status: 'done' as const,
+        startedAt: startMs,
+        endedAt: startMs + sec * 1000,
+        ...(parallel ? { parallel: true } : {}),
+    });
+    const doneBreak = (id: string, kind: 'shortBreak' | 'longBreak', startMs: number, sec: number) => ({
+        id,
+        title: kind,
+        kind,
+        plannedSec: sec,
+        actualSec: sec,
+        status: 'done' as const,
+        startedAt: startMs,
+        endedAt: startMs + sec * 1000,
+    });
+
+    it('accumulates all recorded focus work across quadrants and parallel segments, ignoring breaks', () => {
+        const settings = createDefaultSettings();
+        const state = createEmptyState(at(9));
+        state.tower = [
+            doneFocus('f1', at(9, 0), 10 * 60, 'q1'),
+            doneBreak('b1', 'shortBreak', at(9, 10), 5 * 60),
+            doneFocus('f2', at(9, 15), 10 * 60, 'q3'),
+            doneFocus('f3', at(9, 25), 5 * 60, 'q2', true),
+        ];
+        expect(breakReminderState(state, settings, at(9, 40)).workSinceBreakSec).toBe(15 * 60);
+        expect(breakReminderState(state, settings, at(9, 40)).due).toBeNull();
+        const current = {
+            id: 'cur',
+            title: 'cur',
+            kind: 'focus' as const,
+            quadrant: 'q4' as const,
+            plannedSec: 3600,
+            doneSec: 0,
+            status: 'current' as const,
+            runningSince: at(9, 30),
+            elapsedSec: 0,
+        };
+        state.tower.push(current);
+        expect(breakReminderState(state, settings, at(9, 40)).workSinceBreakSec).toBe(25 * 60);
+        expect(breakReminderState(state, settings, at(9, 40)).due).toBe('short');
+        expect(breakReminderState(state, settings, at(9, 44)).workSinceBreakSec).toBe(29 * 60);
+        settings.breakReminderEnabled = false;
+        expect(breakReminderState(state, settings, at(9, 44)).due).toBeNull();
+    });
+
+    it('turns the 3rd suggestion into a long break and resets the cycle on a long break', () => {
+        const settings = createDefaultSettings();
+        const state = createEmptyState(at(9));
+        state.tower = [
+            doneFocus('f1', at(9, 0), 25 * 60),
+            doneBreak('s1', 'shortBreak', at(9, 25), 5 * 60),
+            doneFocus('f2', at(9, 30), 25 * 60),
+            doneBreak('s2', 'shortBreak', at(9, 55), 5 * 60),
+            doneFocus('f3', at(10, 0), 25 * 60),
+        ];
+        expect(breakReminderState(state, settings, at(10, 30)).due).toBe('long');
+        expect(breakReminderState(state, settings, at(10, 30)).shortBreaksSinceLong).toBe(2);
+        state.tower.push(doneBreak('l1', 'longBreak', at(10, 30), 15 * 60));
+        expect(breakReminderState(state, settings, at(10, 50)).shortBreaksSinceLong).toBe(0);
+        state.tower.push(doneFocus('f4', at(10, 45), 25 * 60));
+        expect(breakReminderState(state, settings, at(11, 15)).due).toBe('short');
+        state.tower.push({
+            id: 'cur', title: 'Long break', kind: 'longBreak', plannedSec: 15 * 60,
+            status: 'current', runningSince: at(11, 15), elapsedSec: 0,
+        });
+        expect(breakReminderState(state, settings, at(11, 20)).due).toBeNull();
     });
 });
 
@@ -1088,6 +1167,30 @@ describe('daily preset block numbering and compaction', () => {
         expect(rem?.title).toBe('工作二');
         expect(w1.title).toBe('工作一');
         expect(w3.title).toBe('工作三');
+    });
+
+    it('keeps pause/resume continuations under one preset number through parallel handling', () => {
+        const settings = createDefaultSettings();
+        const state = createEmptyState(at(9));
+        const urgentPreset = { title: '错题', minutes: 30, quadrant: 'q1' as const };
+        const first = addPresetInstanceToPool(state, urgentPreset);
+        startPoolBlock(state, first.id, at(9));
+        const q2 = addPoolBlock(state, { title: '插曲', minutes: 20, quadrant: 'q2' });
+        const watch = addPoolToParallelWatch(state, q2.id, settings)!;
+        pauseCurrent(state, at(9, 5));
+        startParallelHandling(state, watch.id, at(9, 5));
+        finishParallelHandling(state, at(9, 7), 'temporary');
+        const remainder = state.tower.find((b) => b.status === 'planned' && b.presetSeries === '错题')!;
+        expect(remainder.title).toBe('错题一');
+        expect(remainder.continuationOf).toBe(first.id);
+        startTowerBlock(state, remainder.id, at(9, 8));
+        pauseCurrent(state, at(9, 10));
+        compactPresetSeries(state);
+        const titles = [...state.tower, ...state.pool]
+            .filter((b) => b.presetSeries === '错题')
+            .map((b) => b.title);
+        expect(titles).toEqual(['错题一', '错题一', '错题一']);
+        expect(addPresetInstanceToPool(state, urgentPreset).title).toBe('错题二');
     });
 
     it('resets numbering on a new day and brings carry-over items without number collisions', () => {

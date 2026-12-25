@@ -1,6 +1,6 @@
 import { ItemView, Menu, Notice, WorkspaceLeaf, setIcon } from 'obsidian';
 import type FakeTimePlugin from '../main';
-import { canAddParallelWatch, immediateBreakEligibility, parallelWatchView, type BreakEligibility } from './engine';
+import { breakReminderState, canAddParallelWatch, immediateBreakEligibility, parallelWatchView, type BreakEligibility } from './engine';
 import {
     QUADRANTS,
     type ParallelWatch,
@@ -78,6 +78,7 @@ interface LiveRefs {
     nowLabel: HTMLElement | null;
     prevNav: HTMLButtonElement | null;
     nextNav: HTMLButtonElement | null;
+    undoBtn: HTMLButtonElement | null;
     blocks: Map<string, BlockRefs>;
 }
 
@@ -101,6 +102,7 @@ function emptyLive(): LiveRefs {
         nowLabel: null,
         prevNav: null,
         nextNav: null,
+        undoBtn: null,
         blocks: new Map(),
     };
 }
@@ -214,6 +216,7 @@ export class FakeTimeView extends ItemView {
     async onOpen(): Promise<void> {
         this.bindStaticTooltips();
         this.bindSpaceToggle();
+        this.bindUndoKey();
         this.render();
         this.tickHandle = this.registerInterval(this.win().setInterval(() => this.updateLive(), 1000));
     }
@@ -231,6 +234,22 @@ export class FakeTimeView extends ItemView {
             if (activeView !== this && !focusedHere) return;
             event.preventDefault();
             void this.plugin.toggleFocus();
+        });
+    }
+
+    /** Ctrl/Cmd+Z undoes the last action only while this view is active. */
+    private bindUndoKey(): void {
+        this.registerDomEvent(activeDocument, 'keydown', (event: KeyboardEvent) => {
+            if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey) return;
+            if (event.key.toLowerCase() !== 'z') return;
+            const target = event.target;
+            if (target instanceof Element && target.closest('input, textarea, select, [contenteditable="true"]')) return;
+            if (activeDocument.querySelector('.modal:not(.is-hidden)')) return;
+            const activeView = this.app.workspace.getActiveViewOfType(FakeTimeView);
+            const focusedHere = this.contentEl.contains(activeDocument.activeElement);
+            if (activeView !== this && !focusedHere) return;
+            event.preventDefault();
+            void this.plugin.undoLast();
         });
     }
 
@@ -1125,29 +1144,43 @@ export class FakeTimeView extends ItemView {
         return lines;
     }
 
-    private syncBreakButton(btn: HTMLElement, allowedTip: string, eligibility: BreakEligibility): void {
-        const tip = eligibility.allowed ? allowedTip : this.breakBlockedTip(eligibility).join('\n');
+    private syncBreakButton(
+        btn: HTMLElement,
+        allowedTip: string,
+        eligibility: BreakEligibility,
+        due = false,
+        dueMinutes = 0,
+    ): void {
+        const tip = due
+            ? ttf('Break suggested after {minutes} min of recorded work', { minutes: dueMinutes })
+            : eligibility.allowed ? allowedTip : this.breakBlockedTip(eligibility).join('\n');
         btn.toggleClass('is-disabled', !eligibility.allowed);
+        btn.toggleClass('is-break-due', due);
         btn.setAttr('aria-disabled', String(!eligibility.allowed));
         btn.setAttr('data-tip', tip);
     }
 
     private refreshBreakButtons(): void {
-        const eligibility = immediateBreakEligibility(this.plugin.state, this.plugin.settings, Date.now());
+        const now = Date.now();
+        const eligibility = immediateBreakEligibility(this.plugin.state, this.plugin.settings, now);
+        const reminder = breakReminderState(this.plugin.state, this.plugin.settings, now);
+        const dueMinutes = Math.floor(reminder.workSinceBreakSec / 60);
         const signature = [
             eligibility.allowed,
             eligibility.lowerNeededSec,
             eligibility.upperNeededSec,
             this.plugin.settings.shortBreakMin,
             this.plugin.settings.longBreakMin,
+            reminder.due,
+            dueMinutes,
         ].join('|');
         if (signature === this.lastBreakSignature) return;
         this.lastBreakSignature = signature;
         for (const btn of Array.from(this.contentEl.querySelectorAll<HTMLElement>('.ft-mini-short-break'))) {
-            this.syncBreakButton(btn, this.breakAllowedTip('shortBreak'), eligibility);
+            this.syncBreakButton(btn, this.breakAllowedTip('shortBreak'), eligibility, reminder.due === 'short', dueMinutes);
         }
         for (const btn of Array.from(this.contentEl.querySelectorAll<HTMLElement>('.ft-mini-long-break'))) {
-            this.syncBreakButton(btn, this.breakAllowedTip('longBreak'), eligibility);
+            this.syncBreakButton(btn, this.breakAllowedTip('longBreak'), eligibility, reminder.due === 'long', dueMinutes);
         }
     }
 
@@ -1156,14 +1189,20 @@ export class FakeTimeView extends ItemView {
         kind: 'shortBreak' | 'longBreak',
         allowedTip: string,
         eligibility: BreakEligibility,
+        due = false,
+        dueMinutes = 0,
     ): void {
-        this.syncBreakButton(btn, allowedTip, eligibility);
+        this.syncBreakButton(btn, allowedTip, eligibility, due, dueMinutes);
+        const now = Date.now();
+        const reminder = breakReminderState(this.plugin.state, this.plugin.settings, now);
         this.lastBreakSignature = [
             eligibility.allowed,
             eligibility.lowerNeededSec,
             eligibility.upperNeededSec,
             this.plugin.settings.shortBreakMin,
             this.plugin.settings.longBreakMin,
+            reminder.due,
+            Math.floor(reminder.workSinceBreakSec / 60),
         ].join('|');
         if (this.breakButtonsBound.has(btn)) return;
         this.breakButtonsBound.add(btn);
@@ -1193,7 +1232,10 @@ export class FakeTimeView extends ItemView {
 
         palette.createSpan({ cls: 'ft-palette-divider' });
 
-        const eligibility = immediateBreakEligibility(this.plugin.state, settings, Date.now());
+        const now = Date.now();
+        const eligibility = immediateBreakEligibility(this.plugin.state, settings, now);
+        const reminder = breakReminderState(this.plugin.state, settings, now);
+        const dueMinutes = Math.floor(reminder.workSinceBreakSec / 60);
         const shortBreak = palette.createEl('button', {
             cls: 'ft-palette-block ft-mini-break ft-mini-short-break',
         });
@@ -1206,6 +1248,8 @@ export class FakeTimeView extends ItemView {
             'shortBreak',
             this.breakAllowedTip('shortBreak'),
             eligibility,
+            reminder.due === 'short',
+            dueMinutes,
         );
 
         const longBreak = palette.createEl('button', {
@@ -1220,6 +1264,8 @@ export class FakeTimeView extends ItemView {
             'longBreak',
             this.breakAllowedTip('longBreak'),
             eligibility,
+            reminder.due === 'long',
+            dueMinutes,
         );
     }
 
@@ -1714,6 +1760,15 @@ export class FakeTimeView extends ItemView {
         headLeft.createSpan({ cls: 'ft-tower-title', text: tt('Main tower') });
         headLeft.createSpan({ cls: 'ft-tower-done-total', text: ttf('Done {duration}', { duration: formatShortDuration(summary.focusSec) }) });
         const nav = head.createDiv({ cls: 'ft-tower-nav' });
+        const undoBtn = nav.createEl('button', {
+            cls: 'ft-icon-btn ft-btn-undo',
+            attr: { 'data-tip': tt('Undo last action (Ctrl+Z)') },
+        });
+        setIcon(undoBtn, 'undo-2');
+        setAccessibleName(undoBtn, tt('Undo last action (Ctrl+Z)'));
+        undoBtn.disabled = !this.plugin.canUndo();
+        undoBtn.addEventListener('click', () => { void this.plugin.undoLast(); });
+        this.live.undoBtn = undoBtn;
         const prevBtn = nav.createEl('button', {
             cls: 'ft-icon-btn ft-btn-prev-planned',
             attr: { 'data-tip': tt('Previous reserved block') },
@@ -2522,6 +2577,7 @@ export class FakeTimeView extends ItemView {
         }
 
         if (this.live.detail) this.renderDetail(this.live.detail, schedule, summary, settings);
+        if (this.live.undoBtn) this.live.undoBtn.disabled = !this.plugin.canUndo();
         this.refreshBreakButtons();
 
         if (settings.autoFollowNow) {

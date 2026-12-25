@@ -37,6 +37,9 @@ export function createDefaultSettings(): Settings {
         defaultFocusMin: 25,
         breakCooldownEnabled: false,
         breakCooldownMin: 25,
+        breakReminderEnabled: true,
+        breakReminderMin: 25,
+        longBreakEvery: 3,
         colors: { ...DEFAULT_COLORS },
         scores: { ...DEFAULT_SCORES },
         statsDays: 7,
@@ -185,6 +188,9 @@ export function normalizeSettings(raw: unknown): Settings {
         defaultFocusMin: Math.round(clampNumber(raw.defaultFocusMin, defaults.defaultFocusMin, 1, 1440)),
         breakCooldownEnabled: raw.breakCooldownEnabled === true,
         breakCooldownMin: Math.round(clampNumber(raw.breakCooldownMin, defaults.breakCooldownMin, 1, 720)),
+        breakReminderEnabled: raw.breakReminderEnabled !== false,
+        breakReminderMin: Math.round(clampNumber(raw.breakReminderMin, defaults.breakReminderMin, 1, 240)),
+        longBreakEvery: Math.round(clampNumber(raw.longBreakEvery, defaults.longBreakEvery, 2, 8)),
         colors,
         scores,
         statsDays: Math.round(clampNumber(raw.statsDays, defaults.statsDays, 1, 30)),
@@ -295,6 +301,9 @@ function normalizeTowerBlock(raw: unknown, usedIds: Set<string>, forceDone = fal
     if (typeof raw.presetSeries === 'string' && raw.presetSeries.trim()) {
         block.presetSeries = raw.presetSeries.trim().slice(0, 100);
         block.seriesOrder = typeof raw.seriesOrder === 'number' && Number.isFinite(raw.seriesOrder) ? raw.seriesOrder : 0;
+    }
+    if (typeof raw.continuationOf === 'string' && raw.continuationOf.trim()) {
+        block.continuationOf = raw.continuationOf.trim().slice(0, 120);
     }
     if (status === 'done') {
         block.actualSec = Math.max(0, clampNumber(raw.actualSec, 0, 0, 48 * 3600));

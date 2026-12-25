@@ -104,6 +104,8 @@ export interface TowerBlock {
     presetSeries?: string;
     /** Immutable creation rank used to order items when compacting numbers. */
     seriesOrder?: number;
+    /** Id of the original block of this preset instance; pause/resume continuations share its number. */
+    continuationOf?: string;
 }
 
 export interface DayRecord {
@@ -169,6 +171,12 @@ export interface Settings {
     defaultFocusMin: number;
     breakCooldownEnabled: boolean;
     breakCooldownMin: number;
+    /** Visual-only break suggestions based on recorded focus work since the last break. */
+    breakReminderEnabled: boolean;
+    /** Recorded focus minutes between two break suggestions. */
+    breakReminderMin: number;
+    /** Every Nth break suggestion is a long-break suggestion instead of short. */
+    longBreakEvery: number;
     colors: Record<Quadrant, string>;
     scores: Record<Quadrant, number>;
     statsDays: number;
