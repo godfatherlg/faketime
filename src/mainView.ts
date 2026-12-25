@@ -726,6 +726,29 @@ export class FakeTimeView extends ItemView {
         }
         for (const t of tasks) {
             t.intervals = mergeIntervals(t.intervals, 1000);
+        }
+
+        // Absorb hairline blank gaps between blocks: a very short unrecorded gap
+        // (a stray click / pause-then-resume sliver) is folded into the adjacent
+        // task's tooth instead of showing as a thin white band. Real pauses stay blank.
+        const gapFillMs = Math.max(60000, (settings.minRecordMin || 2) * 60000);
+        const occupied: Array<{ start: number; end: number; task: Task }> = [];
+        for (const t of tasks) {
+            for (const iv of t.intervals) occupied.push({ start: iv.start, end: iv.end, task: t });
+        }
+        occupied.sort((a, b) => a.start - b.start);
+        for (let i = 1; i < occupied.length; i++) {
+            const prev = occupied[i - 1];
+            const cur = occupied[i];
+            const gap = cur.start - prev.end;
+            if (gap > 0 && gap <= gapFillMs) {
+                // Prefer a non-parallel (main) task to carry the gap.
+                const carrier = !prev.task.parallel ? prev.task : !cur.task.parallel ? cur.task : prev.task;
+                carrier.intervals.push({ start: prev.end, end: cur.start });
+            }
+        }
+        for (const t of tasks) {
+            t.intervals = mergeIntervals(t.intervals, 1000);
             t.firstStart = Math.min(...t.intervals.map((iv) => iv.start));
             t.lastEnd = Math.max(...t.intervals.map((iv) => iv.end));
         }
@@ -1466,13 +1489,15 @@ export class FakeTimeView extends ItemView {
                 item.setTitle(tt('Add as parallel and start'));
                 item.setIcon('git-branch');
                 item.onClick(() => {
-                    void getPoolId().then(async (id) => {
+                    void getPoolId().then((id) => {
                         if (!id) return;
-                        const before = new Set((this.plugin.state.parallel ?? []).map((w) => w.id));
-                        const ok = await this.plugin.addPoolToParallel(id);
-                        if (!ok) return;
-                        const watch = (this.plugin.state.parallel ?? []).find((w) => !before.has(w.id));
-                        if (watch) await this.plugin.startParallelHandling(watch.id);
+                        new ParallelIntervalModal(this.app, this.plugin, null, async (minutes) => {
+                            const before = new Set((this.plugin.state.parallel ?? []).map((w) => w.id));
+                            const ok = await this.plugin.addPoolToParallel(id, minutes);
+                            if (!ok) return;
+                            const watch = (this.plugin.state.parallel ?? []).find((w) => !before.has(w.id));
+                            if (watch) await this.plugin.startParallelHandling(watch.id);
+                        }).open();
                     });
                 });
             });
@@ -2007,6 +2032,10 @@ export class FakeTimeView extends ItemView {
         if (!tower || !towerRect) return null;
         const localY = event.clientY - towerRect.top;
         const dropMs = this.timelineTopMs - ((localY - TIMELINE_PAD_TOP) / this.pxPerMin()) * 60000;
+        const nowMs = this.timelineNowMs;
+        // Backfill is for recording past time after the fact; dropping in the
+        // future falls through to the normal "reserve / insert" behaviour.
+        if (dropMs > nowMs) return null;
 
         // Merge all occupied intervals on the tower.
         const occupied = Object.values(schedule.timings)
@@ -2018,14 +2047,18 @@ export class FakeTimeView extends ItemView {
             if (last && iv.s <= last.e + 1000) last.e = Math.max(last.e, iv.e);
             else merged.push({ ...iv });
         }
-        // Find the gap containing dropMs.
-        let gapStart = -Infinity;
-        let gapEnd = Infinity;
+        // A drop directly over an existing block is not blank space.
+        if (merged.some((iv) => dropMs > iv.s && dropMs < iv.e)) return null;
+        // Bound the blank region by the start of today and "now", so the earliest
+        // gap of the day (e.g. sleep before the first task) and an entirely empty
+        // tower are both backfillable even when no task is currently running.
+        const dayStart = startOfLocalDay(nowMs);
+        let gapStart = dayStart;
+        let gapEnd = nowMs;
         for (const iv of merged) {
             if (iv.e <= dropMs) gapStart = Math.max(gapStart, iv.e);
             if (iv.s >= dropMs) { gapEnd = Math.min(gapEnd, iv.s); break; }
         }
-        if (!Number.isFinite(gapStart) || !Number.isFinite(gapEnd)) return null;
         const gapMs = gapEnd - gapStart;
         const minMs = 60000; // require at least 1 minute of blank space
         if (gapMs < minMs) return null;

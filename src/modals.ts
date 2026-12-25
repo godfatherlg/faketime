@@ -930,7 +930,7 @@ export class PresetTempTimeModal extends Modal {
     }
 }
 
-/** Change the reminder interval for one parallel-watch item only. */
+/** Change the reminder interval for one parallel-watch item, or pick one before adding a new watch. */
 export class ParallelIntervalModal extends Modal {
     private minutesInput: HTMLInputElement | null = null;
     private errorEl!: HTMLElement;
@@ -940,7 +940,8 @@ export class ParallelIntervalModal extends Modal {
     constructor(
         app: App,
         private readonly plugin: FakeTimePlugin,
-        private readonly watchId: string,
+        private readonly watchId: string | null,
+        private readonly onConfirm?: (minutes: number) => void | Promise<void>,
     ) {
         super(app);
     }
@@ -949,16 +950,27 @@ export class ParallelIntervalModal extends Modal {
         const { contentEl } = this;
         contentEl.empty();
         contentEl.addClass('faketime-modal');
-        const watch = (this.plugin.state.parallel ?? []).find((item) => item.id === this.watchId);
-        if (!watch) {
+        const watch = this.watchId
+            ? (this.plugin.state.parallel ?? []).find((item) => item.id === this.watchId)
+            : null;
+        if (this.watchId && !watch) {
             this.close();
             return;
         }
-        const currentMin = Math.max(1, Math.min(240, Math.round(watch.intervalMs / 60000)));
-        contentEl.createEl('h2', { text: ttf('Reminder interval for "{title}"', { title: watch.title === 'Untitled' ? tt('Untitled') : watch.title }) });
+        const defaultMin = Math.min(240, Math.max(1, Math.round(Number.isFinite(this.plugin.settings.parallelIntervalMin) ? this.plugin.settings.parallelIntervalMin : 10)));
+        const currentMin = watch
+            ? Math.max(1, Math.min(240, Math.round(watch.intervalMs / 60000)))
+            : defaultMin;
+        contentEl.createEl('h2', {
+            text: watch
+                ? ttf('Reminder interval for "{title}"', { title: watch.title === 'Untitled' ? tt('Untitled') : watch.title })
+                : tt('Reminder interval for new parallel task'),
+        });
         contentEl.createDiv({
             cls: 'faketime-modal-hint',
-            text: tt('Change the reminder interval for this watched task only (1–240 minutes). The default in Settings applies to newly added watched tasks.'),
+            text: watch
+                ? tt('Change the reminder interval for this watched task only (1–240 minutes). The default in Settings applies to newly added watched tasks.')
+                : tt('Set the reminder interval for this parallel task (1–240 minutes). Confirm directly to use the default.'),
         });
         this.errorEl = contentEl.createDiv({ cls: 'faketime-modal-error', attr: { role: 'alert' } });
         const submit = async (): Promise<void> => {
@@ -971,17 +983,25 @@ export class ParallelIntervalModal extends Modal {
                 return;
             }
             this.submitting = true;
-            const ok = await this.plugin.updateParallelWatchInterval(this.watchId, minutes);
-            this.submitting = false;
-            if (!ok) {
-                this.errorEl.setText(tt('This watch item changed; nothing was updated'));
+            if (this.watchId) {
+                const ok = await this.plugin.updateParallelWatchInterval(this.watchId, minutes);
+                this.submitting = false;
+                if (!ok) {
+                    this.errorEl.setText(tt('This watch item changed; nothing was updated'));
+                    return;
+                }
+                this.close();
                 return;
             }
             this.close();
+            this.submitting = false;
+            if (this.onConfirm) await this.onConfirm(minutes);
         };
         new Setting(contentEl)
             .setName(tt('Reminder interval (minutes)'))
-            .setDesc(ttf('Current interval: {minutes} min', { minutes: currentMin }))
+            .setDesc(watch
+                ? ttf('Current interval: {minutes} min', { minutes: currentMin })
+                : ttf('Default: {minutes} min', { minutes: defaultMin }))
             .addText((text) => {
                 text.inputEl.type = 'number';
                 text.inputEl.min = '1';
@@ -999,7 +1019,7 @@ export class ParallelIntervalModal extends Modal {
             });
         new Setting(contentEl)
             .addButton((button) => button.setButtonText(tt('Cancel')).onClick(() => this.close()))
-            .addButton((button) => button.setButtonText(tt('Save')).setCta().onClick(() => { void submit(); }));
+            .addButton((button) => button.setButtonText(watch ? tt('Save') : tt('Add and start')).setCta().onClick(() => { void submit(); }));
         this.focusTimer = window.setTimeout(() => {
             this.focusTimer = null;
             if (!this.contentEl.isConnected) return;

@@ -1327,6 +1327,19 @@ describe('parallel watch (Q2/Q3 hung on eligible Q1/Q3 main) and completed edits
         expect(state.parallel).toHaveLength(2);
     });
 
+    it('accepts a custom reminder interval when adding a parallel watch', () => {
+        const settings = createDefaultSettings();
+        const state = setupMain('q1');
+        const q2 = addPoolBlock(state, { title: '自定义间隔', minutes: 30, quadrant: 'q2' });
+        const watch = addPoolToParallelWatch(state, q2.id, settings, 7)!;
+        expect(watch.intervalMs).toBe(7 * 60000);
+        expect(watch.remainingMs).toBe(7 * 60000);
+        const q3 = addPoolBlock(state, { title: '默认间隔', minutes: 20, quadrant: 'q3' });
+        const watchDefault = addPoolToParallelWatch(state, q3.id, settings)!;
+        expect(watchDefault.intervalMs).toBe(settings.parallelIntervalMin * 60000);
+        expect(watchDefault.remainingMs).toBe(watchDefault.intervalMs);
+    });
+
     it('ticks only while the hang relation is active, pauses on ineligible mains, and keeps per-watch cadence', () => {
         const settings = createDefaultSettings();
         const state = setupMain('q1');

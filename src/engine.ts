@@ -99,8 +99,11 @@ function makeParallelWatch(
     remainingSec: number,
     handledSec: number,
     settings: Settings,
+    intervalMin?: number,
 ): ParallelWatch {
-    const interval = parallelIntervalMs(settings);
+    const interval = intervalMin !== undefined
+        ? Math.min(PARALLEL_INTERVAL_MAX_MIN, Math.max(1, Math.round(intervalMin))) * 60000
+        : parallelIntervalMs(settings);
     const watch: ParallelWatch = {
         id: uid('pw'),
         title: source.title === 'Untitled' ? 'Untitled' : source.title,
@@ -130,7 +133,7 @@ function nextParallelLane(state: FtState): number {
     return lane;
 }
 
-export function addPoolToParallelWatch(state: FtState, poolId: string, settings: Settings): ParallelWatch | null {
+export function addPoolToParallelWatch(state: FtState, poolId: string, settings: Settings, intervalMin?: number): ParallelWatch | null {
     const block = state.pool.find((item) => item.id === poolId);
     if (!block) return null;
     if (block.quadrant !== 'q2' && block.quadrant !== 'q3') return null;
@@ -141,6 +144,7 @@ export function addPoolToParallelWatch(state: FtState, poolId: string, settings:
         block.remainingSec,
         block.doneSec,
         settings,
+        intervalMin,
     );
     watch.lane = nextParallelLane(state);
     state.parallel = [...(state.parallel ?? []), watch];

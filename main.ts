@@ -736,8 +736,8 @@ export default class FakeTimePlugin extends Plugin {
         return block;
     }
 
-    async addPoolToParallel(id: string): Promise<boolean> {
-        const watch = engineAddPoolToParallelWatch(this.state, id, this.settings);
+    async addPoolToParallel(id: string, intervalMin?: number): Promise<boolean> {
+        const watch = engineAddPoolToParallelWatch(this.state, id, this.settings, intervalMin);
         if (!watch) {
             new Notice(tt('Cannot add to parallel watch with the current main task'));
             return false;
