@@ -1,6 +1,6 @@
 import { ItemView, Menu, Notice, WorkspaceLeaf, setIcon } from 'obsidian';
 import type FakeTimePlugin from '../main';
-import { breakReminderState, canAddParallelWatch, immediateBreakEligibility, parallelWatchView, type BreakEligibility } from './engine';
+import { MAX_PARALLEL_WATCHES, breakReminderState, canAddParallelWatch, immediateBreakEligibility, parallelWatchView, toChineseNumeral, type BreakEligibility } from './engine';
 import {
     QUADRANTS,
     type ParallelWatch,
@@ -502,7 +502,11 @@ export class FakeTimeView extends ItemView {
         const strip = container.createDiv({ cls: 'ft-parallel-strip' });
         strip.createSpan({ cls: 'ft-parallel-label', text: tt('Parallel watch') });
         const chips = strip.createDiv({ cls: 'ft-parallel-chips' });
+        // Multiple instances from the same template/source are distinct tasks;
+        // label them 一/二/三 just like numbered preset series.
+        const suffixes = this.parallelSuffixes();
         for (const watch of watches) {
+            const suffix = suffixes.get(watch.id) ?? '';
             const color = quadrantColor(settings, watch.quadrant);
             const chip = chips.createDiv({ cls: 'ft-watch-chip' });
             chip.setAttr('data-watch-id', watch.id);
@@ -510,7 +514,10 @@ export class FakeTimeView extends ItemView {
             const dot = chip.createSpan({ cls: 'ft-dot' });
             dot.setCssStyles({ backgroundColor: color });
             const main = chip.createDiv({ cls: 'ft-watch-main' });
-            main.createSpan({ cls: 'ft-watch-title', text: watch.title === 'Untitled' ? tt('Untitled') : watch.title });
+            main.createSpan({
+                cls: 'ft-watch-title',
+                text: `${watch.title === 'Untitled' ? tt('Untitled') : watch.title}${suffix}`,
+            });
             main.createSpan({ cls: 'ft-watch-meta' });
             const actions = chip.createDiv({ cls: 'ft-watch-actions' });
             const go = actions.createEl('button', { cls: 'ft-mini-btn ft-watch-go', text: tt('Handle now'), attr: { type: 'button' } });
@@ -567,17 +574,19 @@ export class FakeTimeView extends ItemView {
      * 92px, so the default block is centered and never shrinks with lanes.
      */
     private towerGeometry(scrollWidth: number): {
-        CH: number; BASE_L: number; BASE_R: number; chL: number; MAX_LANE: number;
+        CH: number; BASE_L: number; BASE_R: number; chL: number; MAX_LANE: number; LANE_CH: number;
     } {
         // Narrow sidebar scales slots and ruler down so the default block keeps
         // roughly the same share of tower width as the full page (~65–70%).
         const CH = scrollWidth < 300 ? 10 : scrollWidth < 460 ? 12 : 20;
         const RULER = scrollWidth < 300 ? 22 : scrollWidth < 460 ? 26 : 32;
         const LEFT_SLOT = CH;
-        const MAX_LANE = 3;
+        const MAX_LANE = 6;
+        // Parallel lanes are half-width so six fit in the previous three-lane gutter.
+        const LANE_CH = Math.max(4, Math.floor(CH / 2));
         const BASE_L = RULER + 2 * CH + LEFT_SLOT;
-        const BASE_R = Math.max(BASE_L + 60, scrollWidth - (RULER + MAX_LANE * CH));
-        return { CH, BASE_L, BASE_R, chL: BASE_L - LEFT_SLOT, MAX_LANE };
+        const BASE_R = Math.max(BASE_L + 60, scrollWidth - (RULER + MAX_LANE * LANE_CH));
+        return { CH, BASE_L, BASE_R, chL: BASE_L - LEFT_SLOT, MAX_LANE, LANE_CH };
     }
 
     /**
@@ -662,14 +671,15 @@ export class FakeTimeView extends ItemView {
             });
         }
 
-        const intervalOf = (block: TowerBlock): { start: number; end: number } | null => {
+        type Iv = { start: number; end: number; status: TowerBlock['status'] };
+        const intervalOf = (block: TowerBlock): Iv | null => {
             if (block.status === 'done' && block.startedAt !== undefined && block.endedAt !== undefined) {
-                return { start: block.startedAt, end: block.endedAt };
+                return { start: block.startedAt, end: block.endedAt, status: block.status };
             }
             const timing = schedule.timings[block.id];
-            return timing ? { start: timing.start, end: timing.end } : null;
+            return timing ? { start: timing.start, end: timing.end, status: block.status } : null;
         };
-        interface Item { block: TowerBlock; interval: { start: number; end: number } }
+        interface Item { block: TowerBlock; interval: Iv }
         const items: Item[] = this.plugin.state.tower
             .filter((block) => !this.isIgnoredShortBlock(block, settings))
             .map((block) => ({ block, interval: intervalOf(block) }))
@@ -698,7 +708,7 @@ export class FakeTimeView extends ItemView {
         interface Task {
             key: string;
             blocks: TowerBlock[];
-            intervals: Array<{ start: number; end: number }>;
+            intervals: Iv[];
             parallel: boolean;
             watchId?: string;
             color: string;
@@ -709,7 +719,7 @@ export class FakeTimeView extends ItemView {
             lastEnd: number;
         }
         const taskMap = new Map<string, Task>();
-        const addToTask = (key: string, block: TowerBlock, iv: { start: number; end: number }, parallel: boolean): void => {
+        const addToTask = (key: string, block: TowerBlock, iv: Iv, parallel: boolean): void => {
             const existing = taskMap.get(key);
             if (existing) {
                 existing.blocks.push(block);
@@ -771,11 +781,14 @@ export class FakeTimeView extends ItemView {
             task.blocks.sort((a, b) => (intervalById.get(a.id)?.start ?? 0) - (intervalById.get(b.id)?.start ?? 0));
             const watchActive = task.watchId ? activeWatches.some((w) => w.id === task.watchId) : false;
             task.solid = task.blocks.every((b) => b.status === 'done') && !watchActive;
-            // A non-parallel task is "interrupted" (gets a left channel) if it was split
-            // into multiple segments or other tasks happened inside its span.
+            // A non-parallel task is "interrupted" (gets a left channel) if its
+            // recorded (past) segments were split or other tasks happened inside
+            // their span. Future planned continuations never create a spine.
+            const past = task.intervals.filter((iv) => iv.status !== 'planned' && iv.start < this.timelineNowMs);
+            const pastEnd = past.length > 0 ? Math.max(...past.map((iv) => iv.end)) : task.firstStart;
             const others = items.filter((it) => !task.blocks.some((b) => b.id === it.block.id));
-            task.interrupted = task.intervals.length > 1 || others.some((it) =>
-                it.interval.start >= task.firstStart - 1000 && it.interval.end <= task.lastEnd + 1000);
+            task.interrupted = past.length > 1 || others.some((it) =>
+                it.interval.start >= task.firstStart - 1000 && it.interval.end <= pastEnd + 1000);
         }
         // Parallel lanes: honour each watch's fixed lane (assigned when created,
         // reused only after it completes). Legacy watches without a lane get one
@@ -802,14 +815,14 @@ export class FakeTimeView extends ItemView {
             t.lane = lane;
             usedLanes.add(lane);
         }
-        for (const t of parallelTasks) t.lane = Math.min(2, Math.max(0, t.lane));
+        for (const t of parallelTasks) t.lane = Math.min(MAX_PARALLEL_WATCHES - 1, Math.max(0, t.lane));
 
         // Blocks filtered by minRecordMin are too brief to be records or their own
         // teeth, but their time still belongs to the main task they interrupted —
         // do not carve a white hole in the main task's continuous band.
-        const mergeIntervals = (ivs: Array<{ start: number; end: number }>, tol = 1000): Array<{ start: number; end: number }> => {
+        const mergeIntervals = <T extends { start: number; end: number }>(ivs: T[], tol = 1000): T[] => {
             const sorted = ivs.slice().sort((a, b) => a.start - b.start);
-            const out: Array<{ start: number; end: number }> = [];
+            const out: T[] = [];
             for (const iv of sorted) {
                 const last = out[out.length - 1];
                 if (last && iv.start - last.end <= tol) last.end = Math.max(last.end, iv.end);
@@ -838,7 +851,7 @@ export class FakeTimeView extends ItemView {
                 const score = (inside ? 0 : dist) + (chainMatch ? 0 : 1);
                 if (score < best && dist <= 120000) { best = score; host = t; }
             }
-            if (host) host.intervals.push({ start: s, end: e });
+            if (host) host.intervals.push({ start: s, end: e, status: ig.block.status });
         }
         for (const t of tasks) {
             t.intervals = mergeIntervals(t.intervals, 1000);
@@ -860,7 +873,7 @@ export class FakeTimeView extends ItemView {
             if (gap > 0 && gap <= gapFillMs) {
                 // Prefer a non-parallel (main) task to carry the gap.
                 const carrier = !prev.task.parallel ? prev.task : !cur.task.parallel ? cur.task : prev.task;
-                carrier.intervals.push({ start: prev.end, end: cur.start });
+                carrier.intervals.push({ start: prev.end, end: cur.start, status: 'done' });
             }
         }
         for (const t of tasks) {
@@ -871,17 +884,25 @@ export class FakeTimeView extends ItemView {
 
         // ---- Geometry (in .ft-tower pixel space) ----
         const totalWidth = tower.clientWidth || 600;
-        const { CH, BASE_L, BASE_R, chL, MAX_LANE } = geometry;
+        const { BASE_L, BASE_R, chL, MAX_LANE, LANE_CH } = geometry;
         const baseWidth = BASE_R - BASE_L;
         const nowMs = this.timelineNowMs;
         const yOf = (t: number): number => this.timeToY(t);
 
         // One continuous polygon per task: channel (spine) + all its teeth.
+        const plainTooth = (s: { start: number; end: number }): string =>
+            `M ${BASE_L} ${Math.round(yOf(s.end))} H ${BASE_R} V ${Math.round(yOf(s.start))} H ${BASE_L} Z`;
         const buildPath = (task: Task): string => {
-            const top = task.solid ? task.lastEnd : Math.max(task.lastEnd, nowMs);
+            // Spines only cover recorded time up to now; future planned blocks
+            // are standalone teeth so continuations never overlap other tasks.
+            const past = task.intervals.filter((iv) => iv.status !== 'planned' && iv.start < nowMs);
+            const future = task.intervals.filter((iv) => iv.status === 'planned' || iv.start >= nowMs);
+            if (past.length === 0) return task.intervals.map(plainTooth).join(' ');
+            const lastPastEnd = Math.max(...past.map((iv) => iv.end));
+            const top = task.solid ? lastPastEnd : Math.max(lastPastEnd, nowMs);
             const yTop = Math.round(yOf(top));
-            const yBot = Math.round(yOf(task.firstStart));
-            const segs = task.intervals;
+            const yBot = Math.round(yOf(past[0].start));
+            const segs = past;
             const d: string[] = [];
             const hasLeft = !task.parallel && task.interrupted;
             const hasRight = task.parallel;
@@ -892,7 +913,7 @@ export class FakeTimeView extends ItemView {
                 }
                 d.push(`V ${yTop}`, 'Z');
             } else if (hasRight) {
-                const bandR = BASE_R + Math.min(MAX_LANE, task.lane + 1) * CH;
+                const bandR = BASE_R + Math.min(MAX_LANE, task.lane + 1) * LANE_CH;
                 d.push(`M ${bandR} ${yTop}`, `V ${yBot}`, `H ${BASE_R}`);
                 for (const s of segs) {
                     d.push(`V ${Math.round(yOf(s.start))}`, `H ${BASE_L}`, `V ${Math.round(yOf(s.end))}`, `H ${BASE_R}`);
@@ -900,11 +921,9 @@ export class FakeTimeView extends ItemView {
                 d.push(`V ${yTop}`, `H ${bandR}`, 'Z');
             } else {
                 // Plain uninterrupted task: one narrow base-width tooth (or several if legacy).
-                for (const s of segs) {
-                    d.push(`M ${BASE_L} ${Math.round(yOf(s.end))}`, `H ${BASE_R}`,
-                        `V ${Math.round(yOf(s.start))}`, `H ${BASE_L}`, 'Z');
-                }
+                for (const s of segs) d.push(plainTooth(s));
             }
+            for (const s of future) d.push(plainTooth(s));
             return d.join(' ');
         };
 
@@ -1455,7 +1474,20 @@ export class FakeTimeView extends ItemView {
         this.renderParallelStrip(panel, settings);
     }
 
-    /** Top panel of each side column: frequently used actions / tools. */
+    private renderToolTiles(row: HTMLElement): void {
+        const add = row.createEl('button', { cls: 'mod-cta ft-btn ft-quick-tile', text: tt('New event') });
+        add.addEventListener('click', () => {
+            new AddBlockModal(this.app, this.plugin, { mode: 'add', quadrant: 'q2' }).open();
+        });
+        const copy = row.createEl('button', { cls: 'ft-btn ft-quick-tile', text: tt('Copy MD') });
+        copy.addEventListener('click', () => { void this.exportToday(); });
+        const stats = row.createEl('button', { cls: 'ft-btn ft-quick-tile', text: tt('Statistics') });
+        stats.addEventListener('click', () => { void this.plugin.openStats(); });
+        const presets = row.createEl('button', { cls: 'ft-btn ft-quick-tile', text: tt('Presets') });
+        presets.addEventListener('click', () => { new PresetModal(this.app, this.plugin).open(); });
+    }
+
+    /** Top panel of each side column: all actions on the left, tools / watches on the right. */
     private renderQuickPanel(side: HTMLElement, which: 'left' | 'right', settings: Settings): void {
         const panel = side.createDiv({ cls: 'ft-quick-panel' });
         const head = panel.createDiv({ cls: 'ft-quadrant-head' });
@@ -1464,12 +1496,14 @@ export class FakeTimeView extends ItemView {
             const body = panel.createDiv({ cls: 'ft-quick-body' });
             const row = body.createDiv({ cls: 'ft-quick-row' });
             this.renderQuickTiles(row);
+            this.renderToolTiles(row);
             this.renderUrgentButton(body);
         } else {
-            const finishBadge = panel.createDiv({ cls: 'ft-finish-badge' });
+            const finishBadge = head.createDiv({ cls: 'ft-finish-badge ft-head-finish' });
             this.live.flag = finishBadge;
             const summary = summarizeDoneBlocks(this.plugin.state.tower, settings, elapsedDaySec(Date.now()));
             const standard = standardTargetScore(settings);
+            this.renderParallelStrip(panel, settings);
             const bar = panel.createDiv({ cls: 'ft-mix-bar' });
             bar.setAttr('data-tip', standard > 0
                 ? ttf('24h standard: {hours}h of {quadrant} + {dailyHours}h daily = {score} points', {
@@ -1488,19 +1522,6 @@ export class FakeTimeView extends ItemView {
                     ? ttf('Score {score} / {target}', { score: summary.score.toFixed(1), target: Math.round(standard) })
                     : ttf('Score {score}', { score: summary.score.toFixed(1) }),
             });
-            const body = panel.createDiv({ cls: 'ft-quick-body' });
-            const row = body.createDiv({ cls: 'ft-quick-row' });
-            const add = row.createEl('button', { cls: 'mod-cta ft-btn ft-quick-tile', text: tt('New event') });
-            add.addEventListener('click', () => {
-                new AddBlockModal(this.app, this.plugin, { mode: 'add', quadrant: 'q2' }).open();
-            });
-            const copy = row.createEl('button', { cls: 'ft-btn ft-quick-tile', text: tt('Copy MD') });
-            copy.addEventListener('click', () => { void this.exportToday(); });
-            const stats = row.createEl('button', { cls: 'ft-btn ft-quick-tile', text: tt('Statistics') });
-            stats.addEventListener('click', () => { void this.plugin.openStats(); });
-            const presets = row.createEl('button', { cls: 'ft-btn ft-quick-tile', text: tt('Presets') });
-            presets.addEventListener('click', () => { new PresetModal(this.app, this.plugin).open(); });
-            this.renderParallelStrip(panel, settings);
         }
     }
 
@@ -1982,6 +2003,38 @@ export class FakeTimeView extends ItemView {
         this.attachTooltip(card, () => this.poolTooltip(block, settings));
     }
 
+    /** Chinese numeral suffix for repeated parallel watches from the same template source. */
+    private parallelSuffixes(): Map<string, string> {
+        const grouped = new Map<string, string[]>();
+        for (const watch of this.plugin.state.parallel ?? []) {
+            const key = watch.sourceId || watch.title;
+            const ids = grouped.get(key) ?? [];
+            ids.push(watch.id);
+            grouped.set(key, ids);
+        }
+        const suffixes = new Map<string, string>();
+        for (const ids of grouped.values()) {
+            ids.forEach((id, index) => {
+                suffixes.set(id, ids.length > 1 ? toChineseNumeral(index + 1) : '');
+            });
+        }
+        return suffixes;
+    }
+
+    /** Fixed dots at the top of the tower: one per currently active parallel watch. */
+    private renderSideRails(towerBody: HTMLElement, settings: Settings): void {
+        const rail = towerBody.createDiv({ cls: 'ft-watch-rail' });
+        const suffixes = this.parallelSuffixes();
+        for (const watch of this.plugin.state.parallel ?? []) {
+            const dot = rail.createDiv({ cls: 'ft-watch-dot' });
+            const color = weightTintColor(quadrantColor(settings, watch.quadrant), effectiveBlockWeight(watch, settings));
+            dot.setCssStyles({ backgroundColor: color });
+            const base = watch.title === 'Untitled' ? tt('Untitled') : watch.title;
+            dot.setAttr('data-tip', `${base}${suffixes.get(watch.id) ?? ''}`);
+            dot.addEventListener('click', () => { void this.plugin.startParallelHandling(watch.id); });
+        }
+    }
+
     private renderTower(
         body: HTMLElement,
         schedule: Schedule,
@@ -2060,13 +2113,6 @@ export class FakeTimeView extends ItemView {
             }
         }
 
-        const watchRail = tower.createDiv({ cls: 'ft-watch-rail' });
-        for (const watch of this.plugin.state.parallel ?? []) {
-            const dot = watchRail.createDiv({ cls: 'ft-watch-dot' });
-            dot.setCssStyles({ backgroundColor: quadrantColor(settings, watch.quadrant) });
-            dot.setAttr('data-tip', watch.title === 'Untitled' ? tt('Untitled') : watch.title);
-            dot.addEventListener('click', () => { void this.plugin.startParallelHandling(watch.id); });
-        }
         const geometry = this.towerGeometry(tower.clientWidth || 600);
         // Daily bricks only describe time already lived through, never the future plan.
         this.renderDailyBlocks(tower, schedule, settings, bottomMs, Math.min(this.timelineTopMs, now), geometry);
@@ -2075,6 +2121,7 @@ export class FakeTimeView extends ItemView {
             this.renderTowerBlock(tower, block, schedule, summary, settings);
         }
         this.renderChainGroups(tower, schedule, settings, geometry);
+        this.renderSideRails(towerBody, settings);
         const nowLine = tower.createDiv({ cls: 'ft-now-line' });
         const nowLabel = nowLine.createSpan({ cls: 'ft-now-label' });
         this.live.nowLine = nowLine;
@@ -2462,8 +2509,12 @@ export class FakeTimeView extends ItemView {
             const iconSpan = titleWrap.createSpan({ cls: 'ft-block-icon', attr: { 'aria-hidden': 'true' } });
             setIcon(iconSpan, block.kind === 'shortBreak' ? 'coffee' : 'moon');
         }
-        const titleEl = titleWrap.createSpan({ cls: 'ft-block-title', text: blockLabel(block) });
-        titleEl.setAttr('title', blockLabel(block));
+        const watchSuffix = block.parallelWatchId
+            ? (this.parallelSuffixes().get(block.parallelWatchId) ?? '')
+            : '';
+        const displayTitle = `${blockLabel(block)}${watchSuffix}`;
+        const titleEl = titleWrap.createSpan({ cls: 'ft-block-title', text: displayTitle });
+        titleEl.setAttr('title', displayTitle);
 
         const badge = row.createSpan({ cls: 'ft-block-badge' });
         let timerEl: HTMLElement | undefined;

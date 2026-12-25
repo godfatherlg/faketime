@@ -523,7 +523,7 @@
     display: flex;
     flex-direction: column;
     flex: none;
-    height: 128px;
+    min-height: 128px;
     box-sizing: border-box;
     border: 1px solid var(--background-modifier-border);
     border-radius: 8px;
@@ -534,19 +534,26 @@
 
 .ft-quick-row {
     display: flex;
-    gap: 8px;
+    flex-wrap: wrap;
+    gap: 4px;
     flex: 1;
     min-width: 0;
-    justify-content: center;
+    justify-content: flex-start;
 }
 
 .ft-quick-body {
     display: flex;
     align-items: center;
-    justify-content: center;
+    justify-content: space-between;
     gap: 12px;
     flex: 1;
     min-height: 0;
+}
+
+.ft-quadrant-head .ft-head-finish {
+    margin-left: auto;
+    margin-bottom: 0;
+    padding: 1px 6px;
 }
 
 .ft-quick-tile {
@@ -577,8 +584,8 @@
 }
 
 .ft-quick-panel .ft-parallel-strip {
-    max-height: 36px;
-    overflow-y: auto;
+    max-height: none;
+    overflow: visible;
 }
 
 .ft-tower-column {
@@ -948,14 +955,18 @@
     z-index: 0;
 }
 
+.ft-tower-body {
+    position: relative;
+}
+
 .ft-watch-rail {
     position: absolute;
+    top: 4px;
     right: 32px;
-    top: 34px;
     display: flex;
     flex-direction: column;
     gap: 6px;
-    z-index: 1;
+    z-index: 2;
 }
 
 .ft-watch-dot {
@@ -2314,14 +2325,15 @@
 /* 0.3.4 parallel watch + completed-block confirm */
 .ft-parallel-strip { display:flex; align-items:flex-start; gap:8px; margin:6px 0 4px; padding:6px 8px; border-radius:8px; background:var(--background-secondary); border:1px solid var(--background-modifier-border); }
 .ft-parallel-label { font-size:.72em; font-weight:600; color:var(--text-muted); white-space:nowrap; padding-top:3px; }
-.ft-parallel-chips { display:flex; flex-wrap:wrap; gap:6px; flex:1; min-width:0; }
-.ft-watch-chip { display:flex; align-items:center; gap:6px; padding:4px 6px; border-radius:7px; border:1px solid var(--background-modifier-border); border-left:3px solid var(--ft-qcolor,var(--interactive-accent)); background:var(--background-primary); max-width:100%; }
+.ft-parallel-chips { display:grid; grid-template-columns:repeat(3, minmax(0, 1fr)); gap:6px; flex:1; min-width:0; }
+.ft-watch-chip { display:flex; align-items:center; gap:6px; padding:4px 6px; border-radius:7px; border:1px solid var(--background-modifier-border); border-left:3px solid var(--ft-qcolor,var(--interactive-accent)); background:var(--background-primary); min-width:0; max-width:100%; }
 .ft-watch-chip.is-waiting { opacity:.72; border-left-color:var(--text-faint); }
 .ft-watch-chip.is-handling { border-color:var(--interactive-accent); background:var(--background-modifier-hover); }
 .ft-watch-chip.is-due { border-color:var(--ft-alert,#e5484d); background:rgba(229,72,77,.14); opacity:1; animation:ftWatchFlash .8s ease-out 2, ftWatchSoft 2.4s ease-in-out 1.6s infinite; }
 .ft-watch-chip.is-due.is-waiting { animation:none; opacity:.85; }
 .ft-watch-main { display:flex; flex-direction:column; min-width:0; line-height:1.25; }
-.ft-watch-title { font-size:.78em; font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:170px; }
+.ft-watch-title { font-size:.78em; font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; min-width:0; }
+.ft-watch-actions { flex-shrink:0; }
 .ft-watch-meta { font-size:.68em; color:var(--text-muted); white-space:nowrap; }
 .ft-watch-chip.is-due .ft-watch-meta { color:var(--ft-alert,#e5484d); font-weight:600; }
 .ft-watch-actions { display:flex; align-items:center; gap:2px; margin-left:2px; }
@@ -2575,4 +2587,11 @@
 .ft-block.is-tiny .ft-time-pill {
     font-size: 1.08em;
     padding: 0 4px;
+}
+
+/* Narrow sidebar: parallel watches stack vertically instead of crowding a 3-column grid. */
+@container (max-width: 620px) {
+    .ft-parallel-chips {
+        grid-template-columns: 1fr;
+    }
 }

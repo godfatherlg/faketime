@@ -1,19 +1,21 @@
-# 0.3.10
+# 0.3.11
 
 ## 中文
 
-- **全新页面版式**：主塔从页面顶端开始，把页面一分为二；左侧「常用操作 + 重要且紧急 + 紧急不重要」，右侧「工具 + 重要不紧急 + 不重要不紧急」，左右顶块与象限严格对齐，主塔上方只保留当前进行框。
-- **对称与留白**：主塔左右边距 92px 对称、刻度清晰；日常块只画在「现在」以下且与普通块同宽；「回到现在」把现在定在视口 90% 处，主要展示未来安排。
-- **时间胶囊优先**：所有时间统一为大号胶囊（进行中：已用/总时长；已完成：实际用时；未做：预计时段）；空间够时显示块名，窄侧边栏中块名写在时间胶囊下方并左对齐，小块只留时间、极薄块不显示文字，块名可悬停查看。
-- **侧边栏**：首次打开默认宽度 286.5px，单列全宽竖排（当前状态 → 大主塔 → 快捷操作 → 四个象限），主塔默认块按页面比例缩放；象限列表可滚动，底部预留空白，滚到底不会被 Obsidian 原生状态栏遮挡；不再累积重复侧边栏标签。
-- **交互优化**：右上工具区含横向混色分条与预计全部完成牌子；紧急占位改为右侧圆角方按钮；撤销/上下选择/回到现在收在主塔右侧中部悬浮条；常用操作加入 +5m、去掉重复撤销。
-- **短碎片与跨日**：短于 `minRecordMin` 的碎片并入时间上紧邻的任务（含并行任务），不再出现孤立窄条；并行关注未全部完成前不会跨零点刷新。
+- **按权重排布的积极度配色**：Q1 翠绿 `#16a34a`、Q2 青绿 `#22a6a0`、Q3 暖琥珀 `#e0a33e`、日常中性灰蓝 `#8c9ba8`、Q4 暗玫瑰 `#b25b6b`；旧默认色自动迁移，设置中新增「恢复默认象限配色」（只恢复配色、保留权重）。
+- **积极度混色**：混色不再把互补色做 RGB 平均（红+绿发灰），改为按 `(score − dailyScore)` 的加权积极度在「Q4 负性 → 中性 → Q1 积极」色阶上取色，越积极越鲜明。
+- **工具栏归位**：「新事件 / 复制 MD / 统计 / 预设块」全部移到左上「常用操作」栏靠左排列；右上「工具」标题行显示「⚑ 预计 XX:XX 全部做完」，下方为并行关注区与混色得分条。
+- **并行关注**：同一模板重复添加的并行关注视为不同任务，用汉字「一、二、三」编号，标签与主塔并行块同步显示「刚一一 / 刚一二」；页面版 3 列 × 2 行（最多 6 个），侧边栏改为单列竖排不重叠。
+- **固定点阵与通道**：主塔视口右上角固定点阵只显示当前并行关注数，颜色与并行任务一致；主塔并行通道压窄一半、扩容到 6 条，不再互相覆盖；移除左侧点阵。
+- **无主任务时升格并行关注**：当前没有正在跑的主任务时，点并行关注圆点或「去处理」会直接把该并行关注转为普通主任务（按剩余时长计时），不再被「需要合格主任务」拦住。
+- **其他修复**：未来预留续块不再拉跨时段脊线，避免主塔上不同任务的未来块视觉重叠；暂停剩余不足 1 分钟不再生成几秒的残留预留块。
 
 ## English
 
-- **New page layout**: the main tower starts at the very top and divides the page in two — Quick actions / Q1 / Q3 on the left, Tools / Q2 / Q4 on the right. Top panels and quadrants align across columns, and only the running-block box sits above the tower.
-- **Symmetry and whitespace**: symmetric 92px tower gutters, clear hour labels, daily blocks only below "now" and the same width as task blocks; "Back to now" places now at 90% of the viewport so the future fills the view.
-- **Time-first capsules**: all times use one large pill style (running: elapsed/total; done: actual duration; planned: estimated range). Titles show when space allows; in the narrow sidebar the title sits below the capsule, left-aligned. Small blocks keep only the time pill, thin slabs show no text, and full titles are available on hover.
-- **Sidebar**: defaults to 286.5px on first open, single full-width column (current status → tall tower → quick actions → four quadrants in order), with proportionally scaled tower geometry. Quadrant lists scroll, and a real bottom spacer keeps the last card clear of Obsidian's native status bar when scrolled to the bottom; duplicate sidebar leaves are no longer created.
-- **Interaction polish**: horizontal mixed-color bar and estimated-finish badge in the top-right Tools panel; square rounded Urgent button on the right of Quick actions; Undo / previous / next / Back to now in a floating rail at the middle-right of the tower; +5m added to Quick actions and duplicate Undo removed.
-- **Fragments and midnight**: sub-`minRecordMin` fragments merge into the temporally adjacent task (including parallel tasks), eliminating isolated narrow slivers; midnight rollover now waits until all parallel watches are finished.
+- **Weight-ordered positivity palette**: Q1 emerald `#16a34a`, Q2 teal `#22a6a0`, Q3 amber `#e0a33e`, daily neutral slate `#8c9ba8`, Q4 muted rose `#b25b6b`. Old default colors migrate automatically; Settings gains "Default quadrant colors" (palette only, keeps your weights).
+- **Positivity-based day color**: instead of RGB-averaging complementary colors (red + green → gray), the mixed color maps the score-weighted deviation `(score − dailyScore)` onto a diverging Q4-negative → neutral → Q1-positive scale.
+- **Toolbar consolidation**: New event / Copy MD / Statistics / Presets move to the top-left Quick actions panel, left-aligned; the top-right Tools header shows the estimated-finish badge, with parallel watches and the mixed-color score bar below.
+- **Parallel watches**: repeatedly adding the same template creates distinct tasks numbered with Chinese numerals 一/二/三 (also shown on the tower blocks, e.g. 刚一一 / 刚一二); 3-column × 2-row grid (max 6) on the page, single vertical column in the narrow sidebar.
+- **Fixed dot rail & lanes**: fixed dots at the top-right of the tower show only currently active parallel watches in the parallel task color; half-width parallel lanes expand to 6 so bands never overlap; left dot rail removed.
+- **Promote a watch when idle**: with no running main task, clicking a parallel dot or "Handle now" promotes that watch into a normal main task with its remaining time instead of being blocked by the eligible-main requirement.
+- **Fixes**: future planned continuations no longer draw long connecting spines (removing visual overlap between future blocks); pause remainders under one minute no longer create tiny planned blocks.

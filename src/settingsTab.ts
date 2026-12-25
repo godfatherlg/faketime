@@ -211,6 +211,11 @@ export class FakeTimeSettingTab extends PluginSettingTab {
                 heading: tt('Reset'),
                 items: [
                     {
+                        name: tt('Default quadrant colors'),
+                        desc: tt('Restore only the default quadrant palette, keeping your weights.'),
+                        action: () => { void this.restoreDefaultColors(); },
+                    },
+                    {
                         name: tt('Default quadrant colors and scores'),
                         desc: tt('Restore the default quadrant palette and 0.90 / 0.70 / 0.50 / 0.10 scores plus daily 0.30.'),
                         action: () => { void this.restoreDefaults(); },
@@ -435,6 +440,12 @@ export class FakeTimeSettingTab extends PluginSettingTab {
         if (settings[key] === next) return;
         await this.plugin.updateSettings({ [key]: next });
         if (key === 'breakCooldownEnabled' || key === 'breakReminderEnabled' || key === 'autoFollowNow') this.refreshDomState();
+    }
+
+    private async restoreDefaultColors(): Promise<void> {
+        await this.plugin.updateSettings({ colors: { ...DEFAULT_COLORS } });
+        new Notice(tt('Default colors restored'));
+        this.refreshTab();
     }
 
     private async restoreDefaults(): Promise<void> {

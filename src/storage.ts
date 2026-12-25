@@ -151,6 +151,10 @@ export function normalizeSettings(raw: unknown): Settings {
         || (rawColors.q1 === '#d64545'
             && rawColors.q2 === '#3f9d6b'
             && rawColors.q3 === '#e09a3e'
+            && rawColors.q4 === '#8c9ba8')
+        || (rawColors.q1 === '#d64545'
+            && rawColors.q2 === '#e09a3e'
+            && rawColors.q3 === '#3f9d6b'
             && rawColors.q4 === '#8c9ba8');
     const legacyOldDefault = raw.dailyScore === undefined
         && rawScores.q1 === 1.0

@@ -64,8 +64,11 @@ export function parallelMainEligible(current: TowerBlock | null | undefined): Pa
     return [];
 }
 
+export const MAX_PARALLEL_WATCHES = 6;
+
 export function canAddParallelWatch(state: FtState, quadrant: Quadrant): boolean {
     if (quadrant !== 'q2' && quadrant !== 'q3') return false;
+    if ((state.parallel ?? []).length >= MAX_PARALLEL_WATCHES) return false;
     const current = state.tower.find((block) => block.status === 'current');
     return parallelMainEligible(current).includes(quadrant);
 }
@@ -84,7 +87,8 @@ export function parallelWatchView(state: FtState, watch: ParallelWatch): Paralle
     if (current?.parallelWatchId === watch.id) {
         return { phase: 'handling', handling: true, eligible: false, canHandle: false };
     }
-    const eligible = current ? parallelMainEligible(current).includes(watch.quadrant) : false;
+    // With no running main task, any parallel watch can be promoted to main.
+    const eligible = current ? parallelMainEligible(current).includes(watch.quadrant) : true;
     if (!eligible) return { phase: 'waiting', handling: false, eligible: false, canHandle: false };
     return {
         phase: watch.due ? 'due' : 'active',
@@ -308,6 +312,33 @@ export function removeParallelWatchToPool(state: FtState, watchId: string): Pool
 }
 
 /** Start the open-ended handling segment for a watched task; caller pauses any main current first. */
+/** Promote a watched parallel task to the main running task when nothing is running. */
+export function promoteParallelWatchToMain(state: FtState, watchId: string, now: number): TowerBlock | null {
+    const watches = state.parallel ?? [];
+    const watch = watches.find((item) => item.id === watchId);
+    const { done, current, planned } = splitTower(state.tower);
+    if (!watch || current) return null;
+    state.parallel = watches.filter((item) => item.id !== watchId);
+    const started: TowerBlock = {
+        id: uid('p'),
+        title: watch.title,
+        kind: 'focus',
+        quadrant: watch.quadrant,
+        plannedSec: Math.max(60, Math.round(watch.remainingSec)),
+        doneSec: Math.max(0, watch.handledSec ?? 0),
+        status: 'current',
+        elapsedSec: 0,
+        runningSince: now,
+        ...(watch.weight !== undefined ? { weight: watch.weight } : {}),
+        sourceId: watch.sourceId ?? `task:${watch.id}`,
+        chainId: uid('ch'),
+        ...(watch.noteLink ? { noteLink: watch.noteLink } : {}),
+    };
+    state.tower = joinTower(done, started, planned);
+    state.lastActiveAt = now;
+    return started;
+}
+
 export function startParallelHandling(state: FtState, watchId: string, now: number, parentChainId?: string): TowerBlock | null {
     const watch = (state.parallel ?? []).find((item) => item.id === watchId);
     if (!watch) return null;
@@ -792,7 +823,8 @@ function pauseParts(
     let plannedRemainder: TowerBlock | null = null;
     if (!suppressRemainder && current.kind === 'focus' && !current.openEnded) {
         const remainingSec = current.plannedSec - elapsedSec;
-        if (remainingSec > 0.5) {
+        // Sub-minute leftovers are not worth a separate planned block.
+        if (remainingSec >= 60) {
             plannedRemainder = {
                 id: remainderId,
                 title: current.title,

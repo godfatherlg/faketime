@@ -45,6 +45,7 @@ import {
     parallelMainEligible,
     canAddParallelWatch,
     parallelWatchView,
+    promoteParallelWatchToMain,
     updateDoneBlock,
     updateDoneBreakDuration,
     propagateSourceWeight,
@@ -60,7 +61,7 @@ import {
 } from '../src/engine';
 import { createDefaultSettings, isBackupData, normalizePluginData, normalizeSettings, normalizeState } from '../src/storage';
 import type { DayBar } from '../src/engine';
-import { computeSchedule, contrastTextColor, doneShadowRatio, formatDayLabel, formatShortDuration, formatClock, isTaskWeight, percentageBreakdown, standardTargetScore, summarizeDoneBlocks, weightToQuadrant } from '../src/timing';
+import { computeSchedule, contrastTextColor, doneShadowRatio, formatDayLabel, formatShortDuration, formatClock, isTaskWeight, mixDayColor, percentageBreakdown, standardTargetScore, summarizeDoneBlocks, weightToQuadrant } from '../src/timing';
 import { exportStateToMarkdown } from '../src/exportHook';
 import { buildDayJournalSection, JOURNAL_END, JOURNAL_START, upsertManagedSection } from '../src/journal';
 import type { DayRecord, Quadrant, TowerBlock } from '../src/types';
@@ -626,7 +627,7 @@ describe('storage normalization', () => {
         expect(data.settings.shortBreakMin).toBe(1);
         expect(data.settings.longBreakMin).toBe(15);
         expect(data.settings.breakCooldownMin).toBe(1);
-        expect(data.settings.colors.q1).toBe('#d64545');
+        expect(data.settings.colors.q1).toBe('#16a34a');
         expect(data.settings.colors.q2).toBe('#aabbcc');
         expect(data.settings.scores.q1).toBe(1);
         expect(data.settings.scores.q2).toBe(0.7);
@@ -679,7 +680,7 @@ describe('storage normalization', () => {
     it('returns sane defaults for an empty data file', () => {
         const data = normalizePluginData(null, at(9));
         expect(data.settings.defaultFocusMin).toBe(25);
-        expect(data.settings.colors.q1).toBe('#d64545');
+        expect(data.settings.colors.q1).toBe('#16a34a');
         expect(data.state.dayKey).toBe('2026-12-23');
         expect(data.state.tower).toEqual([]);
     });
@@ -1026,7 +1027,8 @@ describe('history range, consistent settings and stats helpers', () => {
         const bars = lastNDays(state, settings, at(10, 0, 24), 7);
         const yest = bars.find((bar) => bar.date === '2026-12-23')!;
         expect(yest.score).toBeCloseTo(10 * 0.75 + (24 * 60 - 10) * 0.3);
-        expect(yest.mixedColor).toBe('#123456');
+        // Recomputed with the diverging positivity mix (custom q2 as mid, q1 as positive endpoint).
+        expect(yest.mixedColor).toBe('#146b50');
     });
 
     it('uses WCAG contrast and exact 100% rounded breakdowns', () => {
@@ -1722,6 +1724,60 @@ describe('five-band weights, daily color exclusion and same-source sync', () => 
         expect(updatePoolBlock(state, moved.id, { weight: 0.3 })?.weight).toBe(0.3);
     });
 
+    it('promotes a parallel watch to main when no current task is running', () => {
+        const settings = createDefaultSettings();
+        const state = createEmptyState(at(9));
+        const main = addPoolBlock(state, { title: '主任务', minutes: 30, quadrant: 'q1' });
+        startPoolBlock(state, main.id, at(9));
+        const q2 = addPoolBlock(state, { title: '并行', minutes: 25, quadrant: 'q2' });
+        const watch = addPoolToParallelWatch(state, q2.id, settings)!;
+        pauseCurrent(state, at(9, 5));
+        expect(parallelWatchView(state, watch).canHandle).toBe(true);
+        const started = promoteParallelWatchToMain(state, watch.id, at(9, 5))!;
+        expect(started.status).toBe('current');
+        expect(started.parallelWatchId).toBeUndefined();
+        expect(started.openEnded).toBeUndefined();
+        expect(started.plannedSec).toBe(25 * 60);
+        expect(state.parallel).toHaveLength(0);
+    });
+
+    it('caps parallel watches at 6 and drops sub-minute pause remainders', () => {
+        const settings = createDefaultSettings();
+        const state = createEmptyState(at(9));
+        const main = addPoolBlock(state, { title: '主任务', minutes: 30, quadrant: 'q1' });
+        startPoolBlock(state, main.id, at(9));
+        const watches = [];
+        for (let i = 0; i < 7; i++) {
+            const pool = addPoolBlock(state, { title: '并行' + (i + 1), minutes: 25, quadrant: 'q2' });
+            const watch = addPoolToParallelWatch(state, pool.id, settings);
+            if (watch) watches.push(watch);
+        }
+        expect(watches).toHaveLength(6);
+        expect(state.parallel).toHaveLength(6);
+        // Sub-minute leftover must not create a tiny planned block.
+        const current = state.tower.find((b) => b.status === 'current')!;
+        current.plannedSec = 30;
+        const paused = pauseCurrent(state, at(9, 1));
+        expect(paused.plannedRemainder).toBeNull();
+    });
+
+    it('mixes day color by score positivity: Q1 vivid, Q4 negative, Q1+Q3 never gray', () => {
+        const settings = createDefaultSettings();
+        const q1 = mixDayColor({ q1: 15.2, q2: 0, q3: 23.65, q4: 0 }, settings)!;
+        const q4 = mixDayColor({ q1: 0, q2: 0, q3: 0, q4: 10 }, settings)!;
+        const pureQ1 = mixDayColor({ q1: 10, q2: 0, q3: 0, q4: 0 }, settings)!;
+        expect(pureQ1).toBe(settings.colors.q1);
+        expect(q4).toBe(settings.colors.q4);
+        // Q1 + Q3 has a positive index and stays clearly green-teal, not gray.
+        expect(q1).not.toBe('#7a7b5c');
+        const [r, g, b] = [1, 3, 5].map((i) => parseInt(q1.slice(i, i + 2), 16));
+        expect(g).toBeGreaterThan(r);
+        expect(g).toBeGreaterThan(b);
+        // Legacy default palette is migrated automatically on load.
+        expect(normalizeSettings({ colors: { q1: '#d64545', q2: '#e09a3e', q3: '#3f9d6b', q4: '#8c9ba8' } }).colors)
+            .toEqual(settings.colors);
+    });
+
     it('keeps Daily and unrecorded time out of mixedColor while keeping score and standard unchanged', () => {
         const settings = createDefaultSettings();
         const state = createEmptyState(at(9));
@@ -1730,7 +1786,7 @@ describe('five-band weights, daily color exclusion and same-source sync', () => 
         completeCurrent(state, at(9, 10));
         const done = state.tower.find((b) => b.status === 'done')!;
         const taskSummary = summarizeDoneBlocks(state.tower, settings, 3600);
-        expect(taskSummary.mixedColor).toBe(settings.colors.q2);
+        expect(taskSummary.mixedColor).toBe('#1ea583');
         expect(taskSummary.score).toBeCloseTo(10 * 0.7 + 50 * 0.3);
         // Changing the completed block to Daily removes its color and scores it as Daily residual.
         expect(updateDoneBlock(state, done.id, { category: 'daily' })?.daily).toBe(true);

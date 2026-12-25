@@ -16,6 +16,7 @@ import {
     removeParallelWatchToPool as engineRemoveParallelWatchToPool,
     propagateSourceWeight as enginePropagateSourceWeight,
     startParallelHandling as engineStartParallelHandling,
+    promoteParallelWatchToMain as enginePromoteParallelWatchToMain,
     tickParallelWatches as engineTickParallelWatches,
     updateParallelWatchInterval as engineUpdateParallelWatchInterval,
     dismissCarryOver as engineDismissCarryOver,
@@ -837,7 +838,21 @@ export default class FakeTimePlugin extends Plugin {
         }
         const watch = (this.state.parallel ?? []).find((item) => item.id === watchId);
         const current = this.state.tower.find((block) => block.status === 'current');
-        if (!watch || !current || !engineParallelWatchView(this.state, watch).eligible) {
+        if (!watch) {
+            new Notice(tt('Parallel watch changed; nothing started'));
+            return false;
+        }
+        if (!current) {
+            const promoted = enginePromoteParallelWatchToMain(this.state, watch.id, now);
+            if (!promoted) {
+                new Notice(tt('Parallel watch changed; nothing started'));
+                return false;
+            }
+            this.lastNotifiedKey = null;
+            await this.commit();
+            return true;
+        }
+        if (!engineParallelWatchView(this.state, watch).eligible) {
             new Notice(tt('Parallel watch needs an eligible Q1/Q3 urgent main task'));
             return false;
         }
