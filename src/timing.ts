@@ -1,16 +1,20 @@
 import { QUADRANTS, type PoolBlock, type Quadrant, type Settings, type TowerBlock } from './types';
 
-/** Weight-ordered palette: Q1 most positive/vivid → daily neutral → Q4 negative. */
+/**
+ * Single-axis positivity palette (no green, no hue crossings): vivid rose for
+ * the highest weight down through warm coral and muted plum to deep cold navy.
+ * Every blend stays on this vivid-warm → dull-cold ladder.
+ */
 export const DEFAULT_COLORS: Record<Quadrant, string> = {
-    q1: '#16a34a',
-    q2: '#22a6a0',
-    q3: '#e0a33e',
-    q4: '#b25b6b',
+    q1: '#ff3d81',
+    q2: '#f08a5d',
+    q3: '#a584a0',
+    q4: '#1d3557',
 };
 
 export const DEFAULT_STANDARD_HOURS = 8;
-/** Neutral gray-blue at weight 0.3: everyday / break / unrecorded time. */
-export const REST_COLOR = '#8c9ba8';
+/** Neutral slate at weight 0.3: everyday / break / unrecorded time. */
+export const REST_COLOR = '#798796';
 export const BREAK_COLOR = REST_COLOR;
 export const DAILY_COLOR = REST_COLOR;
 export const URGENT_COLOR = '#b45309';
@@ -74,16 +78,26 @@ export function effectiveBlockWeight(block: Pick<TowerBlock, 'weight' | 'quadran
     return defaultWeightFor(settings, quadrant);
 }
 
-/** Mix a quadrant theme color toward white for lower weights (higher = deeper/more saturated). */
-export function weightTintColor(baseColor: string, weight: number): string {
+/**
+ * Weight controls color depth: higher weight keeps the full vivid quadrant
+ * color, lower weight mixes toward a dark muted slate (never toward white,
+ * which would make low-weight blocks look brighter than high-weight ones).
+ * When a quadrant is given, the weight is normalized within that quadrant's
+ * 0.2-wide band so custom weight edits produce a clearly visible shade change.
+ */
+export function weightTintColor(baseColor: string, weight: number, quadrant?: Quadrant): string {
     const match = /^#?([0-9a-f]{6})$/i.exec(baseColor);
     if (!match) return baseColor;
     const w = Math.min(1, Math.max(0, Number.isFinite(weight) ? weight : 0));
-    const factor = 0.25 + 0.75 * w;
+    const band = quadrant ? TASK_WEIGHT_BANDS[quadrant] : undefined;
+    const local = band ? Math.min(1, Math.max(0, (w - band.min) / (band.max - band.min))) : w;
+    const factor = 0.45 + 0.55 * local;
+    const dull = [58, 68, 84]; // #3a4454
     const raw = match[1];
     const out = [0, 2, 4].map((i) => {
         const channel = parseInt(raw.slice(i, i + 2), 16);
-        const mixed = Math.round(255 + (channel - 255) * factor);
+        const base = dull[i / 2];
+        const mixed = Math.round(base + (channel - base) * factor);
         return mixed.toString(16).padStart(2, '0');
     });
     return `#${out.join('')}`;
@@ -237,11 +251,48 @@ export function mixColors(entries: Array<{ color: string; weight: number }>): st
     return toHexColor([r / total, g / total, b / total]);
 }
 
+/** sRGB 0–255 → OKLab (perceptually uniform, so blends stay smooth and clean). */
+function rgbToOklab(rgb: [number, number, number]): [number, number, number] {
+    const lin = rgb.map((v) => {
+        const c = v / 255;
+        return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+    });
+    const l = Math.cbrt(0.4122214708 * lin[0] + 0.5363325363 * lin[1] + 0.0514459929 * lin[2]);
+    const m = Math.cbrt(0.2119034982 * lin[0] + 0.6806995451 * lin[1] + 0.1073969566 * lin[2]);
+    const s = Math.cbrt(0.0883024619 * lin[0] + 0.2817188376 * lin[1] + 0.6299787005 * lin[2]);
+    return [
+        0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s,
+        1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s,
+        0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s,
+    ];
+}
+
+/** OKLab → sRGB hex, clamped to displayable range. */
+function oklabToHex(lab: [number, number, number]): string {
+    const l_ = lab[0] + 0.3963377774 * lab[1] + 0.2158037573 * lab[2];
+    const m_ = lab[0] - 0.1055613458 * lab[1] - 0.0638541728 * lab[2];
+    const s_ = lab[0] - 0.0894841775 * lab[1] - 1.2914855480 * lab[2];
+    const l = l_ ** 3;
+    const m = m_ ** 3;
+    const s = s_ ** 3;
+    const lin = [
+        4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s,
+        -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s,
+        -0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s,
+    ];
+    return toHexColor(lin.map((v) => {
+        const c = Math.max(0, Math.min(1, v));
+        const encoded = c <= 0.0031308 ? 12.92 * c : 1.055 * c ** (1 / 2.4) - 0.055;
+        return Math.round(encoded * 255);
+    }) as [number, number, number]);
+}
+
 /**
- * Diverging day color driven by score-weighted positivity relative to the daily
- * weight: high-weight work pulls toward Q1's vivid positive color, low-weight
- * Q4 work pulls toward its negative color. Unlike RGB averaging of complementary
- * colors (red + green → gray), this keeps the mixed color meaningful.
+ * Monotonic positivity ladder: the score-weighted positivity index maps onto
+ * stops ordered by weight (Q4 negative → daily neutral → Q3 → Q2 → Q1 sun),
+ * interpolated in OKLab. Because the palette is a single warm-bright → cold-dark
+ * axis, more high-weight work always moves the color closer to the sun, and Q4
+ * always pulls it dark and dull — no hue-crossing surprises from mixing.
  */
 export function mixDayColor(
     quadrantWeight: Record<Quadrant, number>,
@@ -251,6 +302,9 @@ export function mixDayColor(
     const scores = QUADRANTS.map((q) => settings.scores[q] ?? DEFAULT_SCORES[q]);
     const posSpan = Math.max(0.05, Math.max(...scores) - daily);
     const negSpan = Math.max(0.05, daily - Math.min(...scores));
+    // Q4 is low-scoring (0.1), so its raw score-weight pull on the day color is
+    // tiny; amplify negative deviations so negative time visibly dims the sun.
+    const NEGATIVE_PULL_BOOST = 9;
     let signed = 0;
     let total = 0;
     for (const q of QUADRANTS) {
@@ -259,22 +313,39 @@ export function mixDayColor(
         const score = settings.scores[q] ?? DEFAULT_SCORES[q];
         const deviation = score >= daily
             ? (score - daily) / posSpan
-            : (score - daily) / negSpan;
+            : ((score - daily) / negSpan) * NEGATIVE_PULL_BOOST;
         signed += weight * deviation;
-        total += weight;
+        total += weight * (score >= daily ? 1 : NEGATIVE_PULL_BOOST);
     }
     if (total <= 0) return null;
     const index = Math.max(-1, Math.min(1, signed / total));
-    const neutral = parseHexColor(DAILY_COLOR) ?? [140, 155, 168];
-    const positive = parseHexColor(settings.colors.q1 ?? DEFAULT_COLORS.q1) ?? [22, 163, 74];
-    const mid = parseHexColor(settings.colors.q2 ?? DEFAULT_COLORS.q2) ?? [34, 166, 160];
-    const negative = parseHexColor(settings.colors.q4 ?? DEFAULT_COLORS.q4) ?? [178, 91, 107];
-    const lerp = (a: [number, number, number], b: [number, number, number], t: number): [number, number, number] =>
-        [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
-    const rgb = index >= 0
-        ? (index <= 0.5 ? lerp(neutral, mid, index * 2) : lerp(mid, positive, (index - 0.5) * 2))
-        : lerp(neutral, negative, -index);
-    return toHexColor(rgb);
+    const stopColor = (hex: string): [number, number, number] =>
+        rgbToOklab(parseHexColor(hex) ?? [140, 155, 168]);
+    const stops: Array<{ pos: number; lab: [number, number, number] }> = [
+        { pos: -1, lab: stopColor(settings.colors.q4 ?? DEFAULT_COLORS.q4) },
+        { pos: 0, lab: stopColor(DAILY_COLOR) },
+    ];
+    for (const q of QUADRANTS) {
+        const score = settings.scores[q] ?? DEFAULT_SCORES[q];
+        if (score <= daily + 0.001) continue;
+        const pos = Math.min(1, (score - daily) / posSpan);
+        if (!stops.some((s) => Math.abs(s.pos - pos) < 0.001)) {
+            stops.push({ pos, lab: stopColor(settings.colors[q] ?? DEFAULT_COLORS[q]) });
+        }
+    }
+    stops.sort((a, b) => a.pos - b.pos);
+    let lower = stops[0];
+    let upper = stops[stops.length - 1];
+    for (let i = 1; i < stops.length; i++) {
+        if (index <= stops[i].pos) { lower = stops[i - 1]; upper = stops[i]; break; }
+    }
+    const span = upper.pos - lower.pos;
+    const t = span > 0 ? Math.max(0, Math.min(1, (index - lower.pos) / span)) : 0;
+    return oklabToHex([
+        lower.lab[0] + (upper.lab[0] - lower.lab[0]) * t,
+        lower.lab[1] + (upper.lab[1] - lower.lab[1]) * t,
+        lower.lab[2] + (upper.lab[2] - lower.lab[2]) * t,
+    ]);
 }
 
 export interface DaySummary {

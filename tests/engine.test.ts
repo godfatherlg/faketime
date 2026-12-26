@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { weightTintColor } from '../src/timing';
 import {
     achievementStats,
     addPoolBlock,
@@ -627,7 +628,7 @@ describe('storage normalization', () => {
         expect(data.settings.shortBreakMin).toBe(1);
         expect(data.settings.longBreakMin).toBe(15);
         expect(data.settings.breakCooldownMin).toBe(1);
-        expect(data.settings.colors.q1).toBe('#16a34a');
+        expect(data.settings.colors.q1).toBe('#ff3d81');
         expect(data.settings.colors.q2).toBe('#aabbcc');
         expect(data.settings.scores.q1).toBe(1);
         expect(data.settings.scores.q2).toBe(0.7);
@@ -680,7 +681,7 @@ describe('storage normalization', () => {
     it('returns sane defaults for an empty data file', () => {
         const data = normalizePluginData(null, at(9));
         expect(data.settings.defaultFocusMin).toBe(25);
-        expect(data.settings.colors.q1).toBe('#16a34a');
+        expect(data.settings.colors.q1).toBe('#ff3d81');
         expect(data.state.dayKey).toBe('2026-12-23');
         expect(data.state.tower).toEqual([]);
     });
@@ -1027,8 +1028,8 @@ describe('history range, consistent settings and stats helpers', () => {
         const bars = lastNDays(state, settings, at(10, 0, 24), 7);
         const yest = bars.find((bar) => bar.date === '2026-12-23')!;
         expect(yest.score).toBeCloseTo(10 * 0.75 + (24 * 60 - 10) * 0.3);
-        // Recomputed with the diverging positivity mix (custom q2 as mid, q1 as positive endpoint).
-        expect(yest.mixedColor).toBe('#146b50');
+        // Recomputed from the current custom q2 color at its weight-derived ladder stop.
+        expect(yest.mixedColor).toBe('#123456');
     });
 
     it('uses WCAG contrast and exact 100% rounded breakdowns', () => {
@@ -1761,21 +1762,63 @@ describe('five-band weights, daily color exclusion and same-source sync', () => 
         expect(paused.plannedRemainder).toBeNull();
     });
 
-    it('mixes day color by score positivity: Q1 vivid, Q4 negative, Q1+Q3 never gray', () => {
+    it('scales block color depth with weight (higher = more vivid, lower = darker/duller)', () => {
+        const vivid = (hex: string) => {
+            const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
+            return 0.2126 * r + 0.7152 * g + 0.0722 * b + 2 * (Math.max(r, g, b) - Math.min(r, g, b));
+        };
+        for (const color of ['#ff3d81', '#f08a5d', '#a584a0', '#1d3557']) {
+            const low = weightTintColor(color, 0.2);
+            const mid = weightTintColor(color, 0.5);
+            const high = weightTintColor(color, 0.9);
+            expect(vivid(high)).toBeGreaterThan(vivid(mid));
+            expect(vivid(mid)).toBeGreaterThan(vivid(low));
+        }
+        expect(weightTintColor('#ff3d81', 1, 'q1')).toBe('#ff3d81');
+        // Within one quadrant band, custom weight edits must be clearly visible.
+        const q1Low = weightTintColor('#ff3d81', 0.81, 'q1');
+        const q1High = weightTintColor('#ff3d81', 1, 'q1');
+        expect(vivid(q1High) - vivid(q1Low)).toBeGreaterThan(80);
+    });
+
+    it('mixes day color monotonically along the vivid → dull ladder', () => {
         const settings = createDefaultSettings();
-        const q1 = mixDayColor({ q1: 15.2, q2: 0, q3: 23.65, q4: 0 }, settings)!;
+        // Positivity reads as vividness (chroma weighted above luminance):
+        // saturated rose beats warm coral, muted plum beats dull navy.
+        const vividness = (hex: string) => {
+            const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
+            return 0.2126 * r + 0.7152 * g + 0.0722 * b + 2 * (Math.max(r, g, b) - Math.min(r, g, b));
+        };
+        const q1 = mixDayColor({ q1: 10, q2: 0, q3: 0, q4: 0 }, settings)!;
+        const q2 = mixDayColor({ q1: 0, q2: 10, q3: 0, q4: 0 }, settings)!;
+        const q3 = mixDayColor({ q1: 0, q2: 0, q3: 10, q4: 0 }, settings)!;
         const q4 = mixDayColor({ q1: 0, q2: 0, q3: 0, q4: 10 }, settings)!;
-        const pureQ1 = mixDayColor({ q1: 10, q2: 0, q3: 0, q4: 0 }, settings)!;
-        expect(pureQ1).toBe(settings.colors.q1);
+        expect(q1).toBe(settings.colors.q1);
         expect(q4).toBe(settings.colors.q4);
-        // Q1 + Q3 has a positive index and stays clearly green-teal, not gray.
-        expect(q1).not.toBe('#7a7b5c');
-        const [r, g, b] = [1, 3, 5].map((i) => parseInt(q1.slice(i, i + 2), 16));
-        expect(g).toBeGreaterThan(r);
-        expect(g).toBeGreaterThan(b);
-        // Legacy default palette is migrated automatically on load.
-        expect(normalizeSettings({ colors: { q1: '#d64545', q2: '#e09a3e', q3: '#3f9d6b', q4: '#8c9ba8' } }).colors)
-            .toEqual(settings.colors);
+        expect(vividness(q1)).toBeGreaterThan(vividness(q2));
+        expect(vividness(q2)).toBeGreaterThan(vividness(q3));
+        expect(vividness(q3)).toBeGreaterThan(vividness(q4));
+        // Q1 dominant + a little Q2 stays close to Q1's vividness.
+        const q1Heavy = mixDayColor({ q1: 54, q2: 7, q3: 0, q4: 0 }, settings)!;
+        expect(vividness(q1Heavy)).toBeGreaterThan(vividness(q2) + (vividness(q1) - vividness(q2)) * 0.5);
+        // Q1 + Q3 stays on the warm side (no green crossover).
+        const warmMix = mixDayColor({ q1: 15.2, q2: 0, q3: 23.65, q4: 0 }, settings)!;
+        const [r, , b] = [1, 3, 5].map((i) => parseInt(warmMix.slice(i, i + 2), 16));
+        expect(r).toBeGreaterThan(b);
+        expect(vividness(warmMix)).toBeLessThan(vividness(q1));
+        // Q4 visibly pulls down Q1's vividness and equal minutes cancel to neutral.
+        const withQ4 = mixDayColor({ q1: 27, q2: 0, q3: 0, q4: 3 }, settings)!;
+        expect(vividness(withQ4)).toBeLessThan(vividness(q1) - 100);
+        expect(withQ4).toBe(mixDayColor({ q1: 0, q2: 0, q3: 0, q4: 0 }, settings) ?? '#798796');
+        // Legacy default palettes migrate automatically on load.
+        for (const old of [
+            { q1: '#d64545', q2: '#e09a3e', q3: '#3f9d6b', q4: '#8c9ba8' },
+            { q1: '#16a34a', q2: '#22a6a0', q3: '#e0a33e', q4: '#b25b6b' },
+            { q1: '#f5a623', q2: '#e09145', q3: '#c47a5a', q4: '#3f4d63' },
+            { q1: '#ffc233', q2: '#e07a5f', q3: '#8a7a90', q4: '#233b63' },
+        ]) {
+            expect(normalizeSettings({ colors: old }).colors).toEqual(settings.colors);
+        }
     });
 
     it('keeps Daily and unrecorded time out of mixedColor while keeping score and standard unchanged', () => {
@@ -1786,7 +1829,7 @@ describe('five-band weights, daily color exclusion and same-source sync', () => 
         completeCurrent(state, at(9, 10));
         const done = state.tower.find((b) => b.status === 'done')!;
         const taskSummary = summarizeDoneBlocks(state.tower, settings, 3600);
-        expect(taskSummary.mixedColor).toBe('#1ea583');
+        expect(taskSummary.mixedColor).toBe('#f08a5d');
         expect(taskSummary.score).toBeCloseTo(10 * 0.7 + 50 * 0.3);
         // Changing the completed block to Daily removes its color and scores it as Daily residual.
         expect(updateDoneBlock(state, done.id, { category: 'daily' })?.daily).toBe(true);

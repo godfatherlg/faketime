@@ -507,7 +507,7 @@ export class FakeTimeView extends ItemView {
         const suffixes = this.parallelSuffixes();
         for (const watch of watches) {
             const suffix = suffixes.get(watch.id) ?? '';
-            const color = quadrantColor(settings, watch.quadrant);
+            const color = weightTintColor(quadrantColor(settings, watch.quadrant), effectiveBlockWeight(watch, settings), watch.quadrant);
             const chip = chips.createDiv({ cls: 'ft-watch-chip' });
             chip.setAttr('data-watch-id', watch.id);
             chip.setCssProps({ '--ft-qcolor': color });
@@ -691,14 +691,15 @@ export class FakeTimeView extends ItemView {
         const isParallel = (block: TowerBlock): boolean => block.parallel === true || !!block.parallelWatchId;
         const activeWatches = this.plugin.state.parallel ?? [];
 
+        // Compute the same color as renderTowerBlock instead of reading stale DOM
+        // styles, so a partial updateLive pass can never desync shape and label.
         const colorOf = (block: TowerBlock): string => {
-            const el = blockEl(block.id);
-            const v = el?.style.getPropertyValue('--ft-block-color').trim();
-            if (v) return v;
-            if (block.daily) return DAILY_COLOR;
-            if (block.pendingClassify) return URGENT_COLOR;
+            if (block.daily && block.status === 'done') return DAILY_COLOR;
+            if (block.pendingClassify && block.status === 'done') return URGENT_COLOR;
             if (block.kind !== 'focus') return BREAK_COLOR;
-            return weightTintColor(quadrantColor(settings, block.quadrant ?? 'q1'), effectiveBlockWeight(block, settings));
+            if (block.openEnded && !block.parallelWatchId) return URGENT_COLOR;
+            if (!block.quadrant) return DAILY_COLOR;
+            return weightTintColor(quadrantColor(settings, block.quadrant), effectiveBlockWeight(block, settings), block.quadrant);
         };
         const filled = (color: string, solid: boolean): string => solid
             ? color
@@ -714,7 +715,10 @@ export class FakeTimeView extends ItemView {
             color: string;
             solid: boolean;
             lane: number;
+            contLane: number;
             interrupted: boolean;
+            hasContinuation: boolean;
+            rest: boolean;
             firstStart: number;
             lastEnd: number;
         }
@@ -734,7 +738,10 @@ export class FakeTimeView extends ItemView {
                     color: colorOf(block),
                     solid: false,
                     lane: 0,
+                    contLane: 0,
                     interrupted: false,
+                    hasContinuation: false,
+                    rest: false,
                     firstStart: iv.start,
                     lastEnd: iv.end,
                 });
@@ -781,13 +788,14 @@ export class FakeTimeView extends ItemView {
             task.blocks.sort((a, b) => (intervalById.get(a.id)?.start ?? 0) - (intervalById.get(b.id)?.start ?? 0));
             const watchActive = task.watchId ? activeWatches.some((w) => w.id === task.watchId) : false;
             task.solid = task.blocks.every((b) => b.status === 'done') && !watchActive;
-            // A non-parallel task is "interrupted" (gets a left channel) if its
-            // recorded (past) segments were split or other tasks happened inside
-            // their span. Future planned continuations never create a spine.
+            // A paused task with a planned remainder keeps a continuation channel
+            // linking its done segment up to the remaining planned work.
             const past = task.intervals.filter((iv) => iv.status !== 'planned' && iv.start < this.timelineNowMs);
             const pastEnd = past.length > 0 ? Math.max(...past.map((iv) => iv.end)) : task.firstStart;
+            task.hasContinuation = past.length > 0 && task.intervals.some((iv) => iv.status === 'planned');
+            task.rest = task.blocks.every((b) => b.kind !== 'focus' || b.daily === true);
             const others = items.filter((it) => !task.blocks.some((b) => b.id === it.block.id));
-            task.interrupted = past.length > 1 || others.some((it) =>
+            task.interrupted = task.hasContinuation || past.length > 1 || others.some((it) =>
                 it.interval.start >= task.firstStart - 1000 && it.interval.end <= pastEnd + 1000);
         }
         // Parallel lanes: honour each watch's fixed lane (assigned when created,
@@ -816,6 +824,17 @@ export class FakeTimeView extends ItemView {
             usedLanes.add(lane);
         }
         for (const t of parallelTasks) t.lane = Math.min(MAX_PARALLEL_WATCHES - 1, Math.max(0, t.lane));
+
+        // Continuation channels: separate overlapping paused tasks so each
+        // "still to finish" spine stays distinct on the left of the tower.
+        const contEnds: number[] = [];
+        for (const t of tasks.filter((x) => x.hasContinuation).sort((a, b) => a.firstStart - b.firstStart)) {
+            let lane = contEnds.findIndex((end) => end <= t.firstStart);
+            if (lane < 0) lane = contEnds.length;
+            if (lane >= 3) lane = 2;
+            contEnds[lane] = t.lastEnd;
+            t.contLane = lane;
+        }
 
         // Blocks filtered by minRecordMin are too brief to be records or their own
         // teeth, but their time still belongs to the main task they interrupted —
@@ -884,8 +903,13 @@ export class FakeTimeView extends ItemView {
 
         // ---- Geometry (in .ft-tower pixel space) ----
         const totalWidth = tower.clientWidth || 600;
-        const { BASE_L, BASE_R, chL, MAX_LANE, LANE_CH } = geometry;
+        const { CH, BASE_L, BASE_R, chL, MAX_LANE, LANE_CH } = geometry;
         const baseWidth = BASE_R - BASE_L;
+        // updateLive re-renders this layer with a fresh geometry; keep daily
+        // visual bricks in sync so they never end up wider than task blocks.
+        for (const dailyEl of Array.from(tower.querySelectorAll<HTMLElement>('.ft-daily-visual'))) {
+            dailyEl.setCssStyles({ left: `${BASE_L}px`, width: `${baseWidth}px` });
+        }
         const nowMs = this.timelineNowMs;
         const yOf = (t: number): number => this.timeToY(t);
 
@@ -893,21 +917,25 @@ export class FakeTimeView extends ItemView {
         const plainTooth = (s: { start: number; end: number }): string =>
             `M ${BASE_L} ${Math.round(yOf(s.end))} H ${BASE_R} V ${Math.round(yOf(s.start))} H ${BASE_L} Z`;
         const buildPath = (task: Task): string => {
-            // Spines only cover recorded time up to now; future planned blocks
-            // are standalone teeth so continuations never overlap other tasks.
+            // Paused tasks with a planned remainder keep one continuous left
+            // channel up to that remainder, so the user can see it still has
+            // work left. Other future planned blocks stay standalone teeth.
             const past = task.intervals.filter((iv) => iv.status !== 'planned' && iv.start < nowMs);
-            const future = task.intervals.filter((iv) => iv.status === 'planned' || iv.start >= nowMs);
+            const future = task.hasContinuation ? [] : task.intervals.filter((iv) => iv.status === 'planned' || iv.start >= nowMs);
             if (past.length === 0) return task.intervals.map(plainTooth).join(' ');
             const lastPastEnd = Math.max(...past.map((iv) => iv.end));
-            const top = task.solid ? lastPastEnd : Math.max(lastPastEnd, nowMs);
+            const top = task.hasContinuation
+                ? Math.max(task.lastEnd, nowMs)
+                : task.solid ? lastPastEnd : Math.max(lastPastEnd, nowMs);
             const yTop = Math.round(yOf(top));
             const yBot = Math.round(yOf(past[0].start));
-            const segs = past;
+            const segs = task.hasContinuation ? task.intervals : past;
             const d: string[] = [];
             const hasLeft = !task.parallel && task.interrupted;
             const hasRight = task.parallel;
             if (hasLeft) {
-                d.push(`M ${chL} ${yTop}`, `V ${yBot}`, `H ${BASE_L}`);
+                const contChL = chL - task.contLane * CH;
+                d.push(`M ${contChL} ${yTop}`, `V ${yBot}`, `H ${BASE_L}`);
                 for (const s of segs) {
                     d.push(`V ${Math.round(yOf(s.start))}`, `H ${BASE_R}`, `V ${Math.round(yOf(s.end))}`, `H ${BASE_L}`);
                 }
@@ -946,7 +974,9 @@ export class FakeTimeView extends ItemView {
             const path = svg.createSvg('path');
             path.setAttribute('d', buildPath(task));
             path.setAttribute('class', 'ft-task-shape');
-            path.setAttribute('fill', filled(task.color, task.solid));
+            // Break and daily time share the 0.3 neutral weight; render them at
+            // the same 42% strength as the daily visual bricks (not solid).
+            path.setAttribute('fill', filled(task.color, task.solid && !task.rest));
             path.dataset.task = task.key;
             const rep = task.blocks.find((b) => b.status === 'current')
                 ?? task.blocks.find((b) => b.status === 'planned')
@@ -1820,7 +1850,7 @@ export class FakeTimeView extends ItemView {
         quadrant: Quadrant,
         settings: Settings,
     ): void {
-        const color = quadrantColor(settings, quadrant);
+        const color = weightTintColor(quadrantColor(settings, quadrant), effectiveBlockWeight(preset, settings), quadrant);
         const mini = shelf.createEl('button', { cls: 'ft-shelf-preset' });
         mini.setAttr('data-preset-id', preset.id);
         mini.setAttr('draggable', 'true');
@@ -1894,13 +1924,13 @@ export class FakeTimeView extends ItemView {
     ): void {
         const baseColor = quadrantColor(settings, block.quadrant);
         const weight = effectiveBlockWeight(block, settings);
-        const color = weightTintColor(baseColor, weight);
+        const color = weightTintColor(baseColor, weight, block.quadrant);
         const card = container.createDiv({ cls: 'ft-pool-card' });
         card.setAttr('data-id', block.id);
         card.setAttr('draggable', 'true');
         card.draggable = true;
         card.setCssStyles({ borderLeftColor: color });
-        card.setCssStyles({ backgroundColor: hexToRgba(color, 0.1) });
+        card.setCssStyles({ backgroundColor: hexToRgba(color, 0.06) });
 
         const shadow = poolShadow(block);
         if (block.doneSec >= 1) {
@@ -2027,7 +2057,7 @@ export class FakeTimeView extends ItemView {
         const suffixes = this.parallelSuffixes();
         for (const watch of this.plugin.state.parallel ?? []) {
             const dot = rail.createDiv({ cls: 'ft-watch-dot' });
-            const color = weightTintColor(quadrantColor(settings, watch.quadrant), effectiveBlockWeight(watch, settings));
+            const color = weightTintColor(quadrantColor(settings, watch.quadrant), effectiveBlockWeight(watch, settings), watch.quadrant);
             dot.setCssStyles({ backgroundColor: color });
             const base = watch.title === 'Untitled' ? tt('Untitled') : watch.title;
             dot.setAttr('data-tip', `${base}${suffixes.get(watch.id) ?? ''}`);
@@ -2442,7 +2472,7 @@ export class FakeTimeView extends ItemView {
         const isDaily = block.daily === true && status === 'done';
         const focusWeight = block.kind === 'focus' && block.quadrant ? effectiveBlockWeight(block, settings) : 1;
         const weightColor = block.kind === 'focus' && block.quadrant
-            ? weightTintColor(quadrantColor(settings, block.quadrant), focusWeight)
+            ? weightTintColor(quadrantColor(settings, block.quadrant), focusWeight, block.quadrant)
             : BREAK_COLOR;
         const color = isPending || (isOpenEnded && !isParallelHandling)
             ? URGENT_COLOR
