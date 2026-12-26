@@ -12,7 +12,7 @@ import {
     type Settings,
     type TowerBlock,
 } from './types';
-import { currentElapsedSec, dateKey, elapsedDaySec, isTaskWeight, summarizeDoneBlocks, summarizeRecordTotals, weightToQuadrant, type DaySummary } from './timing';
+import { currentElapsedSec, dateKey, elapsedDaySec, isTaskWeight, summarizeDoneBlocks, summarizeRecordTotals, weightInQuadrantBand, type DaySummary } from './timing';
 
 let idCounter = 0;
 
@@ -56,21 +56,43 @@ function parallelIntervalMs(settings: Settings): number {
     return mins * 60000;
 }
 
-/** Which background quadrants may hang on the current main task. */
+/** Only urgent tasks (Q1 / Q3) can be hung as parallel watches. */
+export const URGENT_QUADRANTS: Quadrant[] = ['q1', 'q3'];
+
+/** Which quadrants may be handled on the current main task (urgency only). */
 export function parallelMainEligible(current: TowerBlock | null | undefined): ParallelQuadrant[] {
     if (!current || current.status !== 'current' || current.kind !== 'focus' || current.openEnded || current.parallelWatchId) return [];
-    if (current.quadrant === 'q1') return ['q2', 'q3'];
-    if (current.quadrant === 'q3') return ['q2'];
-    return [];
+    return ['q1', 'q3'];
 }
 
 export const MAX_PARALLEL_WATCHES = 6;
 
 export function canAddParallelWatch(state: FtState, quadrant: Quadrant): boolean {
-    if (quadrant !== 'q2' && quadrant !== 'q3') return false;
+    if (!URGENT_QUADRANTS.includes(quadrant)) return false;
     if ((state.parallel ?? []).length >= MAX_PARALLEL_WATCHES) return false;
     const current = state.tower.find((block) => block.status === 'current');
-    return parallelMainEligible(current).includes(quadrant);
+    return parallelMainEligible(current).includes(quadrant) || !current;
+}
+
+const QUADRANT_RANK: Record<Quadrant, number> = { q1: 1, q2: 2, q3: 3, q4: 4 };
+
+/**
+ * The graded task currently holding focus: the active focus block, or the
+ * paused remainder at the queue front when the user stepped out to daily life.
+ */
+export function blockingQuadrant(state: FtState): Quadrant | null {
+    const current = state.tower.find((block) => block.status === 'current');
+    if (current && current.kind === 'focus') return current.openEnded ? 'q1' : (current.quadrant ?? null);
+    const remainder = state.tower.find((block) =>
+        block.status === 'planned' && block.kind === 'focus' && block.continuationOf && block.quadrant);
+    return remainder?.quadrant ?? null;
+}
+
+/** Same-or-higher quadrant (by band, ignoring custom weight) may take focus. */
+export function canInterruptFocus(state: FtState, quadrant: Quadrant | undefined): boolean {
+    const blocker = blockingQuadrant(state);
+    if (!blocker || !quadrant) return true;
+    return QUADRANT_RANK[quadrant] <= QUADRANT_RANK[blocker];
 }
 
 export type ParallelWatchPhase = 'handling' | 'waiting' | 'due' | 'active';
@@ -230,46 +252,17 @@ export function syncPresetSourceFields(
 export function propagateSourceWeight(state: FtState, sourceId: string, weight: number): void {
     if (!sourceId || !isTaskWeight(weight)) return;
     const w = Math.round(weight * 100) / 100;
-    const q = weightToQuadrant(w);
-    if (!q) return;
+    // Quadrant is authoritative; only sync the weight to cards whose quadrant
+    // band actually contains it. Never move a card to another quadrant here.
     for (const block of state.pool) {
-        if (block.sourceId === sourceId) {
-            block.weight = w;
-            block.quadrant = q;
-        }
+        if (block.sourceId === sourceId && weightInQuadrantBand(w, block.quadrant)) block.weight = w;
     }
     for (const block of state.tower) {
-        if (block.kind !== 'focus') continue;
-        if (block.sourceId !== sourceId) continue;
-        if (block.daily || block.pendingClassify) continue;
-        block.weight = w;
-        block.quadrant = q;
+        if (block.kind !== 'focus' || block.sourceId !== sourceId || block.daily || block.pendingClassify) continue;
+        if (weightInQuadrantBand(w, block.quadrant ?? 'q1')) block.weight = w;
     }
-    const kept: ParallelWatch[] = [];
-    const moved: ParallelWatch[] = [];
     for (const watch of state.parallel ?? []) {
-        if (watch.sourceId !== sourceId) {
-            kept.push(watch);
-        } else if (q === 'q2' || q === 'q3') {
-            watch.weight = w;
-            watch.quadrant = q;
-            kept.push(watch);
-        } else {
-            moved.push(watch);
-        }
-    }
-    state.parallel = kept;
-    for (const watch of moved) {
-        state.pool.push({
-            id: uid('p'),
-            title: watch.title,
-            quadrant: q,
-            remainingSec: Math.max(60, Math.round(watch.remainingSec > 0.5 ? watch.remainingSec : 60)),
-            doneSec: Math.max(0, watch.handledSec),
-            weight: w,
-            ...(watch.sourceId ? { sourceId: watch.sourceId } : {}),
-            ...(watch.noteLink ? { noteLink: watch.noteLink } : {}),
-        });
+        if (watch.sourceId === sourceId && weightInQuadrantBand(w, watch.quadrant)) watch.weight = w;
     }
 }
 
@@ -543,14 +536,14 @@ export function addPoolBlock(
     const minutes = Number.isFinite(input.minutes) ? Math.min(1440, Math.max(1, Math.round(input.minutes))) : 25;
     const noteLink = cleanLink(input.noteLink);
     const id = uid('p');
-    const quadrant = isTaskWeight(input.weight) ? (weightToQuadrant(input.weight) ?? input.quadrant) : input.quadrant;
+    const quadrant = input.quadrant;
     const block: PoolBlock = {
         id,
         title: title || 'Untitled',
         quadrant,
         remainingSec: minutes * 60,
         doneSec: 0,
-        ...(isTaskWeight(input.weight) ? { weight: Math.round(input.weight * 100) / 100 } : {}),
+        ...(weightInQuadrantBand(input.weight, quadrant) ? { weight: Math.round(input.weight! * 100) / 100 } : {}),
         sourceId: input.sourceId ?? `task:${id}`,
         chainId: input.chainId ?? uid('ch'),
         ...(noteLink ? { noteLink } : {}),
@@ -578,16 +571,15 @@ export function updatePoolBlock(
     if (typeof patch.minutes === 'number' && Number.isFinite(patch.minutes)) {
         block.remainingSec = Math.max(1, Math.min(1440 * 60, Math.round(patch.minutes * 60)));
     }
-    if (patch.quadrant && QUADRANTS.includes(patch.quadrant)) block.quadrant = patch.quadrant;
-    if (isTaskWeight(patch.weight)) {
-        const w = Math.round(patch.weight * 100) / 100;
-        const q = weightToQuadrant(w);
-        if (q) {
-            block.sourceId = block.sourceId ?? `task:${block.id}`;
-            propagateSourceWeight(state, block.sourceId, w);
-            block.weight = w;
-            block.quadrant = q;
-        }
+    if (patch.quadrant && QUADRANTS.includes(patch.quadrant) && patch.quadrant !== block.quadrant) {
+        block.quadrant = patch.quadrant;
+        if (block.weight !== undefined && !weightInQuadrantBand(block.weight, block.quadrant)) delete block.weight;
+    }
+    if (weightInQuadrantBand(patch.weight, block.quadrant)) {
+        const w = Math.round(patch.weight! * 100) / 100;
+        block.sourceId = block.sourceId ?? `task:${block.id}`;
+        propagateSourceWeight(state, block.sourceId, w);
+        block.weight = w;
     }
     if ('noteLink' in patch) {
         const link = cleanLink(patch.noteLink);
@@ -663,6 +655,43 @@ export function compactPresetSeries(state: FtState): void {
             const origin = 'continuationOf' in entry.item ? entry.item.continuationOf : undefined;
             if (!origin) {
                 const title = series + toChineseNumeral(++primaryIndex);
+                entry.item.title = title;
+                titleByOrigin.set(entry.item.id, title);
+            }
+        }
+        for (const entry of entries) {
+            const origin = 'continuationOf' in entry.item ? entry.item.continuationOf : undefined;
+            if (origin && titleByOrigin.has(origin)) entry.item.title = titleByOrigin.get(origin)!;
+        }
+    }
+
+    // Any live tasks sharing a base title (manual tasks, plan-extra blocks,
+    // watches) get the same continuous Chinese-numeral series. An unnumbered
+    // predecessor becomes 一 before the newcomer takes 二; continuations keep
+    // their parent's number; archived history is untouched.
+    const stripNum = (title: string): string => title.replace(/[一二三四五六七八九十百零]+$/, '') || title;
+    const generic = new Set(['Untitled', 'Urgent placeholder', 'Pending classification', 'Daily', 'Short break', 'Long break']);
+    const dupGroups = new Map<string, Array<{ item: PoolBlock | TowerBlock | ParallelWatch; order: number; pos: number }>>();
+    [...state.tower, ...state.pool, ...(state.parallel ?? [])].forEach((item, pos) => {
+        if ('presetSeries' in item && item.presetSeries) return;
+        if (!('remainingMs' in item) && 'kind' in item && item.kind !== 'focus') return;
+        const base = stripNum(item.title);
+        if (!base.trim() || generic.has(base)) return;
+        const order = 'seriesOrder' in item && typeof item.seriesOrder === 'number' && Number.isFinite(item.seriesOrder)
+            ? item.seriesOrder : pos;
+        const list = dupGroups.get(base) ?? [];
+        list.push({ item, order, pos });
+        dupGroups.set(base, list);
+    });
+    for (const [base, entries] of dupGroups) {
+        if (entries.length < 2) continue;
+        entries.sort((a, b) => a.order - b.order || a.pos - b.pos);
+        const titleByOrigin = new Map<string, string>();
+        let idx = 0;
+        for (const entry of entries) {
+            const origin = 'continuationOf' in entry.item ? entry.item.continuationOf : undefined;
+            if (!origin) {
+                const title = base + toChineseNumeral(++idx);
                 entry.item.title = title;
                 titleByOrigin.set(entry.item.id, title);
             }
@@ -933,6 +962,7 @@ export function planExtraBlock(
     };
     planned.unshift(next);
     state.tower = joinTower(done, nextCurrent, planned);
+    compactPresetSeries(state);
     state.lastActiveAt = now;
     return { ended, next };
 }
@@ -1083,6 +1113,7 @@ export function classifyUrgentBlock(
 export function startPoolBlock(state: FtState, poolId: string, now: number): boolean {
     const poolIndex = state.pool.findIndex((block) => block.id === poolId);
     if (poolIndex < 0) return false;
+    if (!canInterruptFocus(state, state.pool[poolIndex].quadrant)) return false;
     const [poolBlock] = state.pool.splice(poolIndex, 1);
     if (state.tower.some((block) => block.status === 'current')) pauseCurrentInternal(state, now);
     const { done, planned } = splitTower(state.tower);
@@ -1111,6 +1142,7 @@ export function startPoolBlock(state: FtState, poolId: string, now: number): boo
 export function startTowerBlock(state: FtState, id: string, now: number): boolean {
     const target = state.tower.find((block) => block.id === id && block.status === 'planned');
     if (!target) return false;
+    if (!canInterruptFocus(state, target.quadrant)) return false;
     if (state.tower.some((block) => block.status === 'current')) pauseCurrentInternal(state, now);
     const { done, planned } = splitTower(state.tower);
     const index = planned.findIndex((block) => block.id === id);
@@ -1266,18 +1298,15 @@ export function updatePlannedBlock(
     if (typeof patch.minutes === 'number' && Number.isFinite(patch.minutes)) {
         block.plannedSec = Math.max(1, Math.min(1440 * 60, Math.round(patch.minutes * 60)));
     }
-    if (block.kind === 'focus' && patch.quadrant && QUADRANTS.includes(patch.quadrant)) {
+    if (block.kind === 'focus' && patch.quadrant && QUADRANTS.includes(patch.quadrant) && patch.quadrant !== block.quadrant) {
         block.quadrant = patch.quadrant;
+        if (block.weight !== undefined && !weightInQuadrantBand(block.weight, block.quadrant)) delete block.weight;
     }
-    if (block.kind === 'focus' && isTaskWeight(patch.weight)) {
-        const w = Math.round(patch.weight * 100) / 100;
-        const q = weightToQuadrant(w);
-        if (q) {
-            block.sourceId = block.sourceId ?? `task:${block.id}`;
-            propagateSourceWeight(state, block.sourceId, w);
-            block.weight = w;
-            block.quadrant = q;
-        }
+    if (block.kind === 'focus' && weightInQuadrantBand(patch.weight, block.quadrant ?? 'q1')) {
+        const w = Math.round(patch.weight! * 100) / 100;
+        block.sourceId = block.sourceId ?? `task:${block.id}`;
+        propagateSourceWeight(state, block.sourceId, w);
+        block.weight = w;
     }
     if ('noteLink' in patch) {
         const link = cleanLink(patch.noteLink);
@@ -1320,28 +1349,23 @@ export function updateDoneBlock(
         delete block.quadrant;
         delete block.weight;
     } else if (patch.category && QUADRANTS.includes(patch.category)) {
-        block.quadrant = patch.category;
-        delete block.daily;
-        if (isTaskWeight(patch.weight)) {
-            const w = Math.round(patch.weight * 100) / 100;
-            const q = weightToQuadrant(w);
-            if (q) {
-                block.sourceId = block.sourceId ?? `task:${block.id}`;
-                propagateSourceWeight(state, block.sourceId, w);
-                block.weight = w;
-                block.quadrant = q;
-            }
+        if (patch.category !== block.quadrant) {
+            block.quadrant = patch.category;
+            if (block.weight !== undefined && !weightInQuadrantBand(block.weight, block.quadrant)) delete block.weight;
         }
-    } else if (isTaskWeight(patch.weight)) {
-        const w = Math.round(patch.weight * 100) / 100;
-        const q = weightToQuadrant(w);
-        if (q) {
-            delete block.daily;
+        delete block.daily;
+        if (weightInQuadrantBand(patch.weight, block.quadrant)) {
+            const w = Math.round(patch.weight! * 100) / 100;
             block.sourceId = block.sourceId ?? `task:${block.id}`;
             propagateSourceWeight(state, block.sourceId, w);
             block.weight = w;
-            block.quadrant = q;
         }
+    } else if (weightInQuadrantBand(patch.weight, block.quadrant ?? 'q1')) {
+        delete block.daily;
+        const w = Math.round(patch.weight! * 100) / 100;
+        block.sourceId = block.sourceId ?? `task:${block.id}`;
+        propagateSourceWeight(state, block.sourceId, w);
+        block.weight = w;
     }
     if ('noteLink' in patch) {
         const link = cleanLink(patch.noteLink);
@@ -2057,9 +2081,8 @@ export function addPreset(
         minutes: Math.min(1440, Math.max(1, Math.round(Number.isFinite(minutes) ? minutes : 25))),
         quadrant,
     };
-    if (isTaskWeight(weight)) {
-        preset.weight = Math.round(weight * 100) / 100;
-        preset.quadrant = weightToQuadrant(preset.weight) ?? preset.quadrant;
+    if (weightInQuadrantBand(weight, quadrant)) {
+        preset.weight = Math.round(weight! * 100) / 100;
     }
     settings.presets.push(preset);
     return preset;
@@ -2076,10 +2099,12 @@ export function updatePreset(
     if (typeof patch.minutes === 'number' && Number.isFinite(patch.minutes)) {
         preset.minutes = Math.min(1440, Math.max(1, Math.round(patch.minutes)));
     }
-    if (patch.quadrant && QUADRANTS.includes(patch.quadrant)) preset.quadrant = patch.quadrant;
-    if (isTaskWeight(patch.weight)) {
-        preset.weight = Math.round(patch.weight * 100) / 100;
-        preset.quadrant = weightToQuadrant(preset.weight) ?? preset.quadrant;
+    if (patch.quadrant && QUADRANTS.includes(patch.quadrant) && patch.quadrant !== preset.quadrant) {
+        preset.quadrant = patch.quadrant;
+        if (preset.weight !== undefined && !weightInQuadrantBand(preset.weight, preset.quadrant)) delete preset.weight;
+    }
+    if (weightInQuadrantBand(patch.weight, preset.quadrant)) {
+        preset.weight = Math.round(patch.weight! * 100) / 100;
     }
     return true;
 }

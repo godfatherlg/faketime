@@ -1,20 +1,38 @@
 import { QUADRANTS, type PoolBlock, type Quadrant, type Settings, type TowerBlock } from './types';
 
 /**
- * Single-axis positivity palette (no green, no hue crossings): vivid rose for
- * the highest weight down through warm coral and muted plum to deep cold navy.
- * Every blend stays on this vivid-warm → dull-cold ladder.
+ * ColorBrewer sequential ramps, trimmed to the 5 identifiable middle stops so
+ * weight 0 is never near-white and weight 1 is never near-black under alpha fill.
+ * Weight moves smoothly along each quadrant's own hue family in OKLab.
  */
-export const DEFAULT_COLORS: Record<Quadrant, string> = {
-    q1: '#ff3d81',
-    q2: '#f08a5d',
-    q3: '#a584a0',
-    q4: '#1d3557',
+export const COLORBREWER_RAMPS: Record<Quadrant, readonly string[]> = {
+    q1: ['#fc9272', '#fb6a4a', '#ef3b2c', '#cb181d', '#a50f15'],
+    q2: ['#fdae6b', '#fd8d3c', '#f16913', '#d94801', '#a63603'],
+    q3: ['#bcbddc', '#9e9ac8', '#807dba', '#6a51a3', '#54278f'],
+    q4: ['#9ecae1', '#6baed6', '#4292c6', '#2171b5', '#08519c'],
 };
 
+export const DEFAULT_COLORS: Record<Quadrant, string> = {
+    q1: '#a50f15',
+    q2: '#a63603',
+    q3: '#54278f',
+    q4: '#08519c',
+};
+
+/** ColorBrewer RdBu diverging ramp in [0, 1], neutral 0.3 pinned to DAILY_COLOR at 0.5. */
+export const DAY_MIX_STOPS: ReadonlyArray<{ pos: number; hex: string }> = [
+    { pos: 0, hex: '#053061' },
+    { pos: 0.2, hex: '#2166ac' },
+    { pos: 0.35, hex: '#92c5de' },
+    { pos: 0.5, hex: '#d9d9d9' },
+    { pos: 0.65, hex: '#f4a582' },
+    { pos: 0.8, hex: '#d6604d' },
+    { pos: 1, hex: '#67001f' },
+];
+
 export const DEFAULT_STANDARD_HOURS = 8;
-/** Neutral slate at weight 0.3: everyday / break / unrecorded time. */
-export const REST_COLOR = '#798796';
+/** ColorBrewer Greys light gray-white at weight 0.3: everyday / break / unrecorded time. */
+export const REST_COLOR = '#d9d9d9';
 export const BREAK_COLOR = REST_COLOR;
 export const DAILY_COLOR = REST_COLOR;
 export const URGENT_COLOR = '#b45309';
@@ -36,14 +54,14 @@ export interface WeightBand {
 }
 
 export const TASK_WEIGHT_BANDS: Record<Quadrant, WeightBand> = {
-    q1: { min: 0.81, max: 1.0, default: 0.9 },
-    q2: { min: 0.61, max: 0.8, default: 0.7 },
-    q3: { min: 0.41, max: 0.6, default: 0.5 },
+    q1: { min: 0.8, max: 1.0, default: 0.9 },
+    q2: { min: 0.6, max: 0.8, default: 0.7 },
+    q3: { min: 0.4, max: 0.6, default: 0.5 },
     q4: { min: 0.0, max: 0.2, default: 0.1 },
 };
 
 /** Reserved score band for the fifth Daily category; task cards may not use it. */
-export const DAILY_WEIGHT_BAND: WeightBand = { min: 0.21, max: 0.4, default: 0.3 };
+export const DAILY_WEIGHT_BAND: WeightBand = { min: 0.2, max: 0.4, default: 0.3 };
 
 function roundWeight(value: number): number {
     return Math.round(value * 100) / 100;
@@ -55,52 +73,98 @@ export function isTaskWeight(value: unknown): value is number {
     return w >= 0 && w <= 1;
 }
 
+/** Inclusive band check — boundary values belong to both adjacent bands. */
+export function weightInBand(value: number, band: WeightBand): boolean {
+    const w = roundWeight(value);
+    return w >= band.min - 1e-9 && w <= band.max + 1e-9;
+}
+
+export function weightInQuadrantBand(value: unknown, quadrant: Quadrant): boolean {
+    return isTaskWeight(value) && weightInBand(value, TASK_WEIGHT_BANDS[quadrant]);
+}
+
+/** Fallback only, for legacy records with no quadrant: boundary → higher quadrant. */
 export function weightToQuadrant(value: number): Quadrant | null {
     if (!isTaskWeight(value)) return null;
     const w = roundWeight(value);
-    if (w >= 0.81) return 'q1';
-    if (w >= 0.61) return 'q2';
-    if (w >= 0.41) return 'q3';
+    if (w >= 0.8) return 'q1';
+    if (w >= 0.6) return 'q2';
+    if (w >= 0.4) return 'q3';
     return 'q4';
 }
 
 export function defaultWeightFor(settings: Settings, quadrant: Quadrant): number {
     const fromSettings = settings.scores[quadrant];
-    if (isTaskWeight(fromSettings) && weightToQuadrant(fromSettings) === quadrant) return roundWeight(fromSettings);
+    if (weightInQuadrantBand(fromSettings, quadrant)) return roundWeight(fromSettings);
     return TASK_WEIGHT_BANDS[quadrant].default;
 }
 
-export function effectiveBlockWeight(block: Pick<TowerBlock, 'weight' | 'quadrant'>, settings: Settings): number {
-    // Always honour an explicit weight, even if it falls outside the block's
-    // quadrant band — users can freely correct a mistyped weight later.
-    if (isTaskWeight(block.weight)) return roundWeight(block.weight);
+export function effectiveBlockWeight(
+    block: Pick<TowerBlock, 'weight' | 'quadrant'> & { sourceId?: string; presetSeries?: string },
+    settings: Settings,
+): number {
+    // Quadrant is authoritative; an explicit weight is honoured only when it
+    // falls inside that quadrant's band. A block with no explicit weight
+    // inherits its source preset's weight (so preset instances stay consistent
+    // even when older ones were created before the preset had a weight).
     const quadrant = block.quadrant ?? 'q1';
+    if (weightInQuadrantBand(block.weight, quadrant)) return roundWeight(block.weight!);
+    const presetId = typeof block.sourceId === 'string' ? block.sourceId.replace(/^preset:/, '') : '';
+    const preset = settings.presets.find((p) =>
+        (presetId && p.id === presetId) || (block.presetSeries && p.title === block.presetSeries));
+    if (preset && weightInQuadrantBand(preset.weight, quadrant)) return roundWeight(preset.weight!);
     return defaultWeightFor(settings, quadrant);
 }
 
+/** Sample a linear OKLab stop list at `t` in [0, 1] (smooth, no hue jumps). */
+export function sampleStopsOklab(stops: ReadonlyArray<{ pos: number; hex: string }>, t: number): string {
+    if (stops.length === 0) return DAILY_COLOR;
+    const clamped = Math.max(0, Math.min(1, t));
+    let lower = stops[0];
+    let upper = stops[stops.length - 1];
+    for (let i = 1; i < stops.length; i++) {
+        if (clamped <= stops[i].pos) { lower = stops[i - 1]; upper = stops[i]; break; }
+    }
+    const span = upper.pos - lower.pos;
+    const k = span > 0 ? Math.max(0, Math.min(1, (clamped - lower.pos) / span)) : 0;
+    if (k <= 0) return lower.hex;
+    if (k >= 1) return upper.hex;
+    const a = rgbToOklab(parseHexColor(lower.hex) ?? [217, 217, 217]);
+    const b = rgbToOklab(parseHexColor(upper.hex) ?? [217, 217, 217]);
+    return oklabToHex([
+        a[0] + (b[0] - a[0]) * k,
+        a[1] + (b[1] - a[1]) * k,
+        a[2] + (b[2] - a[2]) * k,
+    ]);
+}
+
 /**
- * Weight controls color depth: higher weight keeps the full vivid quadrant
- * color, lower weight mixes toward a dark muted slate (never toward white,
- * which would make low-weight blocks look brighter than high-weight ones).
- * When a quadrant is given, the weight is normalized within that quadrant's
- * 0.2-wide band so custom weight edits produce a clearly visible shade change.
+ * ColorBrewer sequential ramp for the quadrant: weight is normalized within
+ * its band and mapped linearly along that quadrant's 9-stop palette in OKLab.
+ * A user-customized quadrant color pulls the ramp toward that hue.
  */
 export function weightTintColor(baseColor: string, weight: number, quadrant?: Quadrant): string {
-    const match = /^#?([0-9a-f]{6})$/i.exec(baseColor);
-    if (!match) return baseColor;
-    const w = Math.min(1, Math.max(0, Number.isFinite(weight) ? weight : 0));
-    const band = quadrant ? TASK_WEIGHT_BANDS[quadrant] : undefined;
-    const local = band ? Math.min(1, Math.max(0, (w - band.min) / (band.max - band.min))) : w;
-    const factor = 0.45 + 0.55 * local;
-    const dull = [58, 68, 84]; // #3a4454
-    const raw = match[1];
-    const out = [0, 2, 4].map((i) => {
-        const channel = parseInt(raw.slice(i, i + 2), 16);
-        const base = dull[i / 2];
-        const mixed = Math.round(base + (channel - base) * factor);
-        return mixed.toString(16).padStart(2, '0');
-    });
-    return `#${out.join('')}`;
+    if (quadrant && COLORBREWER_RAMPS[quadrant]) {
+        const band = TASK_WEIGHT_BANDS[quadrant];
+        const local = Math.min(1, Math.max(0, ((Number.isFinite(weight) ? weight : band.default) - band.min) / (band.max - band.min)));
+        const ramp = COLORBREWER_RAMPS[quadrant];
+        const stops = ramp.map((hex, i) => ({ pos: i / (ramp.length - 1), hex }));
+        const sampled = sampleStopsOklab(stops, local);
+        const custom = /^#?([0-9a-f]{6})$/i.exec(baseColor);
+        if (custom && baseColor.toLowerCase() !== DEFAULT_COLORS[quadrant].toLowerCase()) {
+            const customLab = rgbToOklab(parseHexColor(baseColor) ?? [217, 217, 217]);
+            const sampledLab = rgbToOklab(parseHexColor(sampled) ?? [217, 217, 217]);
+            const mix = 0.35 + 0.45 * local;
+            return oklabToHex([
+                sampledLab[0] + (customLab[0] - sampledLab[0]) * mix,
+                sampledLab[1] + (customLab[1] - sampledLab[1]) * mix,
+                sampledLab[2] + (customLab[2] - sampledLab[2]) * mix,
+            ]);
+        }
+        return sampled;
+    }
+    const stops = COLORBREWER_RAMPS.q1.map((hex, i) => ({ pos: i / 8, hex }));
+    return sampleStopsOklab(stops, Math.min(1, Math.max(0, Number.isFinite(weight) ? weight : 0)));
 }
 
 const pad2 = (value: number): string => String(value).padStart(2, '0');
@@ -288,64 +352,33 @@ function oklabToHex(lab: [number, number, number]): string {
 }
 
 /**
- * Monotonic positivity ladder: the score-weighted positivity index maps onto
- * stops ordered by weight (Q4 negative → daily neutral → Q3 → Q2 → Q1 sun),
- * interpolated in OKLab. Because the palette is a single warm-bright → cold-dark
- * axis, more high-weight work always moves the color closer to the sun, and Q4
- * always pulls it dark and dull — no hue-crossing surprises from mixing.
+ * ColorBrewer RdBu diverging day mix, strictly proportional and linear:
+ * S = Σ minutes × (block weight − dailyScore), where 0.3 contributes zero,
+ * Q1/Q2/Q3 contribute positive growth in that order, and Q4 subtracts.
+ * S_ref = standardHours × 60 × (Q1 default 0.9 − dailyScore), so a full
+ * standard workday of pure Q1 reaches the deepest red; no saturation curve.
  */
 export function mixDayColor(
     quadrantWeight: Record<Quadrant, number>,
     settings: Settings,
+    quadrantSec?: Record<Quadrant, number>,
 ): string | null {
     const daily = settings.dailyScore ?? DEFAULT_DAILY_SCORE;
-    const scores = QUADRANTS.map((q) => settings.scores[q] ?? DEFAULT_SCORES[q]);
-    const posSpan = Math.max(0.05, Math.max(...scores) - daily);
-    const negSpan = Math.max(0.05, daily - Math.min(...scores));
-    // Q4 is low-scoring (0.1), so its raw score-weight pull on the day color is
-    // tiny; amplify negative deviations so negative time visibly dims the sun.
-    const NEGATIVE_PULL_BOOST = 9;
     let signed = 0;
-    let total = 0;
+    let any = false;
     for (const q of QUADRANTS) {
-        const weight = quadrantWeight[q];
-        if (!(weight > 0)) continue;
-        const score = settings.scores[q] ?? DEFAULT_SCORES[q];
-        const deviation = score >= daily
-            ? (score - daily) / posSpan
-            : ((score - daily) / negSpan) * NEGATIVE_PULL_BOOST;
-        signed += weight * deviation;
-        total += weight * (score >= daily ? 1 : NEGATIVE_PULL_BOOST);
+        const weighted = quadrantWeight[q];
+        if (!(weighted > 0)) continue;
+        any = true;
+        const minutes = quadrantSec
+            ? quadrantSec[q] / 60
+            : weighted / (settings.scores[q] ?? DEFAULT_SCORES[q]);
+        signed += weighted - minutes * daily;
     }
-    if (total <= 0) return null;
-    const index = Math.max(-1, Math.min(1, signed / total));
-    const stopColor = (hex: string): [number, number, number] =>
-        rgbToOklab(parseHexColor(hex) ?? [140, 155, 168]);
-    const stops: Array<{ pos: number; lab: [number, number, number] }> = [
-        { pos: -1, lab: stopColor(settings.colors.q4 ?? DEFAULT_COLORS.q4) },
-        { pos: 0, lab: stopColor(DAILY_COLOR) },
-    ];
-    for (const q of QUADRANTS) {
-        const score = settings.scores[q] ?? DEFAULT_SCORES[q];
-        if (score <= daily + 0.001) continue;
-        const pos = Math.min(1, (score - daily) / posSpan);
-        if (!stops.some((s) => Math.abs(s.pos - pos) < 0.001)) {
-            stops.push({ pos, lab: stopColor(settings.colors[q] ?? DEFAULT_COLORS[q]) });
-        }
-    }
-    stops.sort((a, b) => a.pos - b.pos);
-    let lower = stops[0];
-    let upper = stops[stops.length - 1];
-    for (let i = 1; i < stops.length; i++) {
-        if (index <= stops[i].pos) { lower = stops[i - 1]; upper = stops[i]; break; }
-    }
-    const span = upper.pos - lower.pos;
-    const t = span > 0 ? Math.max(0, Math.min(1, (index - lower.pos) / span)) : 0;
-    return oklabToHex([
-        lower.lab[0] + (upper.lab[0] - lower.lab[0]) * t,
-        lower.lab[1] + (upper.lab[1] - lower.lab[1]) * t,
-        lower.lab[2] + (upper.lab[2] - lower.lab[2]) * t,
-    ]);
+    if (!any) return null;
+    const ref = Math.max(1, (settings.standardHours ?? DEFAULT_STANDARD_HOURS) * 60 * (DEFAULT_SCORES.q1 - daily));
+    const t = Math.max(-1, Math.min(1, signed / ref));
+    return sampleStopsOklab(DAY_MIX_STOPS, (t + 1) / 2);
 }
 
 export interface DaySummary {
@@ -394,7 +427,7 @@ function finalizeSummary(
         score,
         quadrantSec: { ...quadrantSec },
         quadrantWeight: { ...quadrantWeight },
-        mixedColor: mixDayColor(quadrantWeight, settings),
+        mixedColor: mixDayColor(quadrantWeight, settings, quadrantSec),
     };
 }
 

@@ -22,6 +22,8 @@ import {
     dateKey,
     isTaskWeight,
     parseHexColor,
+    weightInBand,
+    weightInQuadrantBand,
     summarizeDoneBlocks,
     summarizeRecordTotals,
     weightToQuadrant,
@@ -130,11 +132,20 @@ function normalizePreset(raw: unknown, usedIds: Set<string>): PresetBlock | null
         minutes: Math.round(clampNumber(raw.minutes, 25, 1, 1440)),
         quadrant: isQuadrant(raw.quadrant) ? raw.quadrant : 'q1',
     };
+    const quadrant = isQuadrant(raw.quadrant)
+        ? raw.quadrant
+        : weightToQuadrant(typeof raw.weight === 'number' ? raw.weight : NaN) ?? 'q1';
+    preset.quadrant = quadrant;
     if (isTaskWeight(raw.weight)) {
-        preset.weight = Math.round(raw.weight * 100) / 100;
-        preset.quadrant = weightToQuadrant(preset.weight) ?? preset.quadrant;
+        preset.weight = normalizeQuadrantWeight(raw.weight, quadrant);
     }
     return preset;
+}
+
+/** Keep a valid in-band weight, or fall back to the quadrant's midpoint on mismatch. */
+function normalizeQuadrantWeight(rawWeight: unknown, quadrant: Quadrant): number {
+    const w = Math.round((rawWeight as number) * 100) / 100;
+    return weightInQuadrantBand(w, quadrant) ? w : TASK_WEIGHT_BANDS[quadrant].default;
 }
 
 export function normalizeSettings(raw: unknown): Settings {
@@ -167,7 +178,15 @@ export function normalizeSettings(raw: unknown): Settings {
         || (rawColors.q1 === '#ffc233'
             && rawColors.q2 === '#e07a5f'
             && rawColors.q3 === '#8a7a90'
-            && rawColors.q4 === '#233b63');
+            && rawColors.q4 === '#233b63')
+        || (rawColors.q1 === '#ff3d81'
+            && rawColors.q2 === '#f08a5d'
+            && rawColors.q3 === '#a584a0'
+            && rawColors.q4 === '#1d3557')
+        || (rawColors.q1 === '#67000d'
+            && rawColors.q2 === '#7f2704'
+            && rawColors.q3 === '#3f007d'
+            && rawColors.q4 === '#08306b');
     const legacyOldDefault = raw.dailyScore === undefined
         && rawScores.q1 === 1.0
         && rawScores.q2 === 0.9
@@ -188,9 +207,8 @@ export function normalizeSettings(raw: unknown): Settings {
             if (rawScores[quadrant] === undefined) {
                 scores[quadrant] = band.default;
             } else {
-                const rawScore = clampNumber(rawScores[quadrant], band.default, 0, 1);
-                const bounded = Math.min(band.max, Math.max(band.min, rawScore));
-                scores[quadrant] = Math.round(bounded * 100) / 100;
+                const rawScore = Math.round(clampNumber(rawScores[quadrant], band.default, 0, 1) * 100) / 100;
+                scores[quadrant] = weightInBand(rawScore, band) ? rawScore : band.default;
             }
         }
     }
@@ -226,12 +244,10 @@ export function normalizeSettings(raw: unknown): Settings {
         parallelReminderSound: raw.parallelReminderSound !== false,
         dailyScore: isLegacyDefaultScores
             ? defaults.dailyScore
-            : Math.round(clampNumber(
-                raw.dailyScore,
-                defaults.dailyScore,
-                DAILY_WEIGHT_BAND.min,
-                DAILY_WEIGHT_BAND.max,
-            ) * 100) / 100,
+            : (() => {
+                const rawDaily = Math.round(clampNumber(raw.dailyScore, defaults.dailyScore, 0, 1) * 100) / 100;
+                return weightInBand(rawDaily, DAILY_WEIGHT_BAND) ? rawDaily : DAILY_WEIGHT_BAND.default;
+            })(),
         sidebarView: raw.sidebarView === true,
         doneColorMode: raw.doneColorMode === 'quadrant' ? 'quadrant' : 'blend',
         timelineWindow: raw.timelineWindow === 'full' ? 'full' : 'active',
@@ -260,9 +276,10 @@ function normalizePoolBlock(raw: unknown, usedIds: Set<string>): PoolBlock | nul
     };
     const noteLink = cleanNoteLink(raw.noteLink);
     if (noteLink) block.noteLink = noteLink;
+    if (isQuadrant(raw.quadrant)) block.quadrant = raw.quadrant;
+    else if (isTaskWeight(raw.weight)) block.quadrant = weightToQuadrant(raw.weight) ?? 'q1';
     if (isTaskWeight(raw.weight)) {
-        block.weight = Math.round(raw.weight * 100) / 100;
-        block.quadrant = weightToQuadrant(block.weight) ?? block.quadrant;
+        block.weight = normalizeQuadrantWeight(raw.weight, block.quadrant);
     }
     if (typeof raw.sourceId === 'string' && raw.sourceId.trim()) block.sourceId = raw.sourceId.trim().slice(0, 120);
     if (typeof raw.chainId === 'string' && raw.chainId.trim()) block.chainId = raw.chainId.trim().slice(0, 120);
@@ -305,8 +322,7 @@ function normalizeTowerBlock(raw: unknown, usedIds: Set<string>, forceDone = fal
         }
         if (raw.parallel === true) block.parallel = true;
         if (!pendingClassify && !daily && isTaskWeight(raw.weight)) {
-            block.weight = Math.round(raw.weight * 100) / 100;
-            block.quadrant = weightToQuadrant(block.weight) ?? block.quadrant;
+            block.weight = normalizeQuadrantWeight(raw.weight, block.quadrant ?? 'q1');
         }
         if (typeof raw.sourceId === 'string' && raw.sourceId.trim()) block.sourceId = raw.sourceId.trim().slice(0, 120);
         if (typeof raw.chainId === 'string' && raw.chainId.trim()) block.chainId = raw.chainId.trim().slice(0, 120);
@@ -340,7 +356,7 @@ function normalizeParallelWatch(
     settings: Settings,
 ): ParallelWatch | null {
     if (!isRecord(raw)) return null;
-    if (raw.quadrant !== 'q2' && raw.quadrant !== 'q3') return null;
+    if (raw.quadrant !== 'q1' && raw.quadrant !== 'q2' && raw.quadrant !== 'q3' && raw.quadrant !== 'q4') return null;
     const quadrant: ParallelQuadrant = raw.quadrant;
     const title = typeof raw.title === 'string' && raw.title.trim() ? raw.title.trim() : 'Untitled';
     const defaultIntervalMs = Math.max(1, Math.round(clampNumber(settings.parallelIntervalMin, 10, 1, 240))) * 60000;
@@ -363,7 +379,7 @@ function normalizeParallelWatch(
     };
     if (typeof raw.eligible === 'boolean') watch.eligible = raw.eligible;
     if (typeof raw.lane === 'number' && Number.isFinite(raw.lane)) watch.lane = Math.max(0, Math.min(8, Math.round(raw.lane)));
-    if (isTaskWeight(raw.weight) && quadrant === weightToQuadrant(raw.weight)) watch.weight = Math.round(raw.weight * 100) / 100;
+    if (isTaskWeight(raw.weight)) watch.weight = normalizeQuadrantWeight(raw.weight, quadrant);
     if (typeof raw.sourceId === 'string' && raw.sourceId.trim()) watch.sourceId = raw.sourceId.trim().slice(0, 120);
     const noteLink = cleanNoteLink(raw.noteLink);
     if (noteLink) watch.noteLink = noteLink;

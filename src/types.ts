@@ -120,7 +120,7 @@ export interface DayRecord {
     detailPruned?: boolean;
 }
 
-export type ParallelQuadrant = 'q2' | 'q3';
+export type ParallelQuadrant = 'q1' | 'q2' | 'q3' | 'q4';
 
 /** A Q2/Q3 task hung beside an eligible Q1/Q3 main task for periodic handling. */
 export interface ParallelWatch {

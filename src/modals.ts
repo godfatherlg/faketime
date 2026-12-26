@@ -2,7 +2,8 @@ import { App, Modal, Notice, Setting } from 'obsidian';
 import type FakeTimePlugin from '../main';
 import { QUADRANTS, type Quadrant } from './types';
 import { tt, ttf, quadrantLabel } from './i18n';
-import { formatClock, formatShortDuration, isTaskWeight, overtimeDurationInfo, weightToQuadrant, type OvertimeDurationInfo } from './timing';
+import { TASK_WEIGHT_BANDS, formatClock, formatShortDuration, isTaskWeight, overtimeDurationInfo, weightInQuadrantBand, type OvertimeDurationInfo } from './timing';
+import { canInterruptFocus } from './engine';
 
 export type AddBlockMode = 'add' | 'edit-pool' | 'edit-planned' | 'edit-done';
 
@@ -27,6 +28,7 @@ export class AddBlockModal extends Modal {
     private noteLink = '';
     private weight = 0.7;
     private weightInput: HTMLInputElement | null = null;
+    private weightSetting: Setting | null = null;
     private quadrantSelectEl: HTMLSelectElement | null = null;
     private saveAsPreset = false;
     private minutesDirty = false;
@@ -55,10 +57,7 @@ export class AddBlockModal extends Modal {
                 this.minutes = Number((pool.remainingSec / 60).toFixed(2));
                 this.quadrant = pool.quadrant;
                 this.noteLink = pool.noteLink ?? '';
-                if (isTaskWeight(pool.weight)) {
-                    this.weight = pool.weight;
-                    this.quadrant = weightToQuadrant(pool.weight) ?? pool.quadrant;
-                }
+                if (weightInQuadrantBand(pool.weight, pool.quadrant)) this.weight = pool.weight!;
             } else if (tower) {
                 this.title = tower.title;
                 const isDoneEdit = options.mode === 'edit-done' && tower.status === 'done';
@@ -67,9 +66,8 @@ export class AddBlockModal extends Modal {
                     : Number((tower.plannedSec / 60).toFixed(2));
                 if (isDoneEdit) this.doneDaily = tower.daily === true;
                 if (tower.quadrant) this.quadrant = tower.quadrant;
-                if (isTaskWeight(tower.weight)) {
-                    this.weight = tower.weight;
-                    this.quadrant = weightToQuadrant(tower.weight) ?? this.quadrant;
+                if (tower.quadrant && weightInQuadrantBand(tower.weight, tower.quadrant)) {
+                    this.weight = tower.weight!;
                     this.doneDaily = false;
                 }
                 this.noteLink = tower.noteLink ?? '';
@@ -110,8 +108,10 @@ export class AddBlockModal extends Modal {
                     this.minutes = preset.minutes;
                     this.minutesDirty = true;
                     this.quadrant = preset.quadrant;
+                    this.weight = preset.weight ?? (this.plugin.settings.scores[preset.quadrant] ?? TASK_WEIGHT_BANDS[preset.quadrant].default);
                     const select = contentEl.querySelector<HTMLSelectElement>('.faketime-quadrant-select');
                     if (select) select.value = preset.quadrant;
+                    this.syncWeightBand();
                 });
             }
         }
@@ -178,23 +178,18 @@ export class AddBlockModal extends Modal {
                     } else {
                         this.doneDaily = false;
                         this.quadrant = value as Quadrant;
-                        this.weight = this.plugin.settings.scores[this.quadrant] ?? 0.5;
-                        if (this.weightInput) {
-                            this.weightInput.removeAttribute('disabled');
-                            this.weightInput.value = String(this.weight);
-                        }
+                        this.weight = this.plugin.settings.scores[this.quadrant] ?? TASK_WEIGHT_BANDS[this.quadrant].default;
+                        if (this.weightInput) this.weightInput.removeAttribute('disabled');
+                        this.syncWeightBand();
                     }
                 });
                 dropdown.selectEl.addClass('faketime-quadrant-select');
             });
 
-        new Setting(contentEl)
+        this.weightSetting = new Setting(contentEl)
             .setName(tt('Weight (0–1)'))
-            .setDesc(tt('Weight 0–1 determines the quadrant: Q1 0.81–1.00, Q2 0.61–0.80, Q3 0.41–0.60, Q4 0.00–0.40.'))
             .addText((text) => {
                 text.inputEl.type = 'number';
-                text.inputEl.min = '0';
-                text.inputEl.max = '1';
                 text.inputEl.step = '0.01';
                 text.setValue(String(this.weight));
                 text.inputEl.addClass('faketime-weight-input');
@@ -202,15 +197,11 @@ export class AddBlockModal extends Modal {
 
                 text.onChange((value) => {
                     this.weight = Number(value);
-                    const q = weightToQuadrant(this.weight);
-                    if (q) {
-                        this.quadrant = q;
-                        this.doneDaily = false;
-                        if (this.quadrantSelectEl) this.quadrantSelectEl.value = q;
-                    }
+                    this.syncWeightBand();
                 });
                 text.inputEl.addEventListener('keydown', onEnter);
             });
+        this.syncWeightBand();
 
 
         if (this.options.mode === 'add') {
@@ -239,10 +230,12 @@ export class AddBlockModal extends Modal {
             .setButtonText(tt('Cancel'))
             .onClick(() => this.close()));
         if (this.options.mode === 'add') {
+            const canStart = canInterruptFocus(this.plugin.state, this.quadrant);
             if (this.options.startNowDefault) {
                 buttonRow.addButton((button) => button
                     .setButtonText(tt('Add & start now'))
                     .setCta()
+                    .setDisabled(!canStart)
                     .onClick(() => { void this.submit(true); }));
                 buttonRow.addButton((button) => button
                     .setButtonText(tt('Add'))
@@ -251,6 +244,7 @@ export class AddBlockModal extends Modal {
                 // Plain Add is the CTA so pressing Enter never starts a timer unexpectedly.
                 buttonRow.addButton((button) => button
                     .setButtonText(tt('Add & start now'))
+                    .setDisabled(!canStart)
                     .onClick(() => { void this.submit(true); }));
                 buttonRow.addButton((button) => button
                     .setButtonText(tt('Add'))
@@ -295,6 +289,20 @@ export class AddBlockModal extends Modal {
         confirm?.focus();
     }
 
+    /** Quadrant is chosen first; weight input is bounded to that quadrant's band. */
+    private syncWeightBand(): void {
+        const band = TASK_WEIGHT_BANDS[this.quadrant];
+        if (this.weightInput) {
+            this.weightInput.min = String(band.min);
+            this.weightInput.max = String(band.max);
+            if (activeDocument.activeElement !== this.weightInput) this.weightInput.value = String(this.weight);
+        }
+        this.weightSetting?.setDesc(ttf(
+            'Choose the quadrant first, then enter a weight in its range: Q1 0.80–1.00, Q2 0.60–0.80, Q3 0.40–0.60, Q4 0.00–0.20 (boundary values allowed). Current {quadrant}: {min}–{max}.',
+            { quadrant: quadrantLabel(this.quadrant), min: band.min.toFixed(2), max: band.max.toFixed(2) },
+        ));
+    }
+
     private hideDoneConfirm(): void {
         this.confirmEl.addClass('is-hidden');
         if (this.saveBtnEl) this.saveBtnEl.disabled = false;
@@ -321,8 +329,10 @@ export class AddBlockModal extends Modal {
         }
         const usesDaily = isDoneEdit && this.doneDaily;
         const weight = Math.round(this.weight * 100) / 100;
-        if (!usesDaily && !isTaskWeight(this.weight)) {
-            this.errorEl.setText(tt('Weight must be between 0 and 1'));
+        if (!usesDaily && !weightInQuadrantBand(this.weight, this.quadrant)) {
+            const band = TASK_WEIGHT_BANDS[this.quadrant];
+            this.errorEl.setText(ttf('Weight for {quadrant} must be between {min} and {max}',
+                { quadrant: quadrantLabel(this.quadrant), min: band.min.toFixed(2), max: band.max.toFixed(2) }));
             this.weightInput?.focus();
             return;
         }
@@ -861,28 +871,22 @@ export class PresetTempTimeModal extends Modal {
                 text.setValue(String(preset.minutes));
                 this.presetMinutesInput = text.inputEl;
             });
-        const initialWeight = isTaskWeight(preset.weight)
-            ? preset.weight
-            : this.plugin.settings.scores[preset.quadrant] ?? 0.5;
+        const band = TASK_WEIGHT_BANDS[preset.quadrant];
+        const initialWeight = weightInQuadrantBand(preset.weight, preset.quadrant)
+            ? preset.weight!
+            : this.plugin.settings.scores[preset.quadrant] ?? band.default;
         this.weightSetting = new Setting(contentEl)
             .setName(tt('Weight (0–1)'))
-            .setDesc(ttf('Weight 0–1 determines the quadrant: currently {quadrant}. Q1 0.81–1.00, Q2 0.61–0.80, Q3 0.41–0.60, Q4 0.00–0.40.', {
-                quadrant: quadrantLabel(weightToQuadrant(initialWeight) ?? preset.quadrant),
+            .setDesc(ttf('Weight for {quadrant} must be between {min} and {max} (boundaries allowed).', {
+                quadrant: quadrantLabel(preset.quadrant), min: band.min.toFixed(2), max: band.max.toFixed(2),
             }))
             .addText((text) => {
                 text.inputEl.type = 'number';
-                text.inputEl.min = '0';
-                text.inputEl.max = '1';
+                text.inputEl.min = String(band.min);
+                text.inputEl.max = String(band.max);
                 text.inputEl.step = '0.01';
                 text.setValue(String(initialWeight));
                 this.weightInput = text.inputEl;
-                text.onChange((value) => {
-                    const w = Number(value);
-                    const q = weightToQuadrant(w);
-                    this.weightSetting?.setDesc(ttf('Weight 0–1 determines the quadrant: currently {quadrant}. Q1 0.81–1.00, Q2 0.61–0.80, Q3 0.41–0.60, Q4 0.00–0.40.', {
-                        quadrant: q ? quadrantLabel(q) : tt('Daily reserved band (not allowed)'),
-                    }));
-                });
             });
         new Setting(contentEl)
             .addButton((button) => button.setButtonText(tt('Save preset settings')).onClick(() => { void (async () => {
@@ -900,8 +904,9 @@ export class PresetTempTimeModal extends Modal {
                     return;
                 }
                 const rawWeight = Number(this.weightInput?.value ?? '');
-                if (!isTaskWeight(rawWeight)) {
-                    this.errorEl.setText(tt('Weight must be between 0 and 1'));
+                if (!weightInQuadrantBand(rawWeight, preset.quadrant)) {
+                    this.errorEl.setText(ttf('Weight for {quadrant} must be between {min} and {max}',
+                        { quadrant: quadrantLabel(preset.quadrant), min: band.min.toFixed(2), max: band.max.toFixed(2) }));
                     this.weightInput?.focus();
                     return;
                 }
@@ -910,7 +915,7 @@ export class PresetTempTimeModal extends Modal {
                 await this.plugin.updatePreset(this.presetId, {
                     title: name,
                     minutes: Math.round(rawMinutes),
-                    quadrant: weightToQuadrant(weight) ?? preset.quadrant,
+                    quadrant: preset.quadrant,
                     weight,
                 });
                 this.submitting = false;
@@ -1218,14 +1223,18 @@ export class PresetModal extends Modal {
             cls: 'faketime-preset-new-weight',
             attr: { type: 'number', min: '0', max: '1', step: '0.01', value: String(this.plugin.settings.scores.q2 ?? 0.7), 'aria-label': tt('Weight (0–1)') },
         });
+        const syncNewWeightBand = (): void => {
+            const q = this.newQuadrantEl.value as Quadrant;
+            const band = TASK_WEIGHT_BANDS[q];
+            this.newWeightEl.min = String(band.min);
+            this.newWeightEl.max = String(band.max);
+        };
         this.newQuadrantEl.addEventListener('change', () => {
             const q = this.newQuadrantEl.value as Quadrant;
-            this.newWeightEl.value = String(this.plugin.settings.scores[q] ?? 0.5);
+            this.newWeightEl.value = String(this.plugin.settings.scores[q] ?? TASK_WEIGHT_BANDS[q].default);
+            syncNewWeightBand();
         });
-        this.newWeightEl.addEventListener('change', () => {
-            const q = weightToQuadrant(Number(this.newWeightEl.value));
-            if (q) this.newQuadrantEl.value = q;
-        });
+        syncNewWeightBand();
         const addButton = form.createEl('button', { cls: 'mod-cta', text: tt('Add preset') });
         addButton.addEventListener('click', () => { void this.addNew(); });
         for (const input of [this.newTitleEl, this.newMinutesEl, this.newWeightEl]) {
@@ -1287,19 +1296,20 @@ export class PresetModal extends Modal {
                     return;
                 }
                 const rawWeight = Number(weightInput.value);
-                if (!isTaskWeight(rawWeight)) {
-                    this.errorEl?.setText(tt('Weight must be between 0 and 1'));
-                    weightInput.value = String(preset.weight ?? this.plugin.settings.scores[preset.quadrant] ?? 0.5);
+                const targetQuadrant = quadrantSelect.value as Quadrant;
+                if (!weightInQuadrantBand(rawWeight, targetQuadrant)) {
+                    const band = TASK_WEIGHT_BANDS[targetQuadrant];
+                    this.errorEl?.setText(ttf('Weight for {quadrant} must be between {min} and {max}',
+                        { quadrant: quadrantLabel(targetQuadrant), min: band.min.toFixed(2), max: band.max.toFixed(2) }));
+                    weightInput.focus();
                     return;
                 }
                 const weight = Math.round(rawWeight * 100) / 100;
-                const derived = weightToQuadrant(weight) ?? (quadrantSelect.value as Quadrant);
-                quadrantSelect.value = derived;
                 this.errorEl?.setText('');
                 await this.plugin.updatePreset(preset.id, {
                     title,
                     minutes: Math.min(1440, Math.round(minutes)),
-                    quadrant: derived,
+                    quadrant: targetQuadrant,
                     weight,
                 });
             };
@@ -1336,14 +1346,17 @@ export class PresetModal extends Modal {
             return;
         }
         const rawWeight = Number(this.newWeightEl.value);
-        if (!isTaskWeight(rawWeight)) {
-            this.errorEl.setText(tt('Weight must be between 0 and 1'));
+        const quadrant = this.newQuadrantEl.value as Quadrant;
+        if (!weightInQuadrantBand(rawWeight, quadrant)) {
+            const band = TASK_WEIGHT_BANDS[quadrant];
+            this.errorEl.setText(ttf('Weight for {quadrant} must be between {min} and {max}',
+                { quadrant: quadrantLabel(quadrant), min: band.min.toFixed(2), max: band.max.toFixed(2) }));
             return;
         }
         const weight = Math.round(rawWeight * 100) / 100;
         this.adding = true;
         try {
-            await this.plugin.addPreset(title, Math.min(1440, Math.round(minutes)), weightToQuadrant(weight) ?? (this.newQuadrantEl.value as Quadrant), weight);
+            await this.plugin.addPreset(title, Math.min(1440, Math.round(minutes)), quadrant, weight);
             this.newTitleEl.value = '';
             this.errorEl.setText('');
             this.renderList();

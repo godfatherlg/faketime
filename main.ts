@@ -400,6 +400,7 @@ export default class FakeTimePlugin extends Plugin {
     }
 
     private async commit(options: { undo?: boolean } = {}): Promise<void> {
+        engineCompactPresetSeries(this.state);
         const json = JSON.stringify(this.state);
         if (options.undo !== false && this.lastSerializedState && json !== this.lastSerializedState) {
             const currentDay = this.state.dayKey;
@@ -853,7 +854,7 @@ export default class FakeTimePlugin extends Plugin {
             return true;
         }
         if (!engineParallelWatchView(this.state, watch).eligible) {
-            new Notice(tt('Parallel watch needs an eligible Q1/Q3 urgent main task'));
+            new Notice(tt('Parallel watch needs a running main task'));
             return false;
         }
         if (overtimeDurationInfo(current, now)) {

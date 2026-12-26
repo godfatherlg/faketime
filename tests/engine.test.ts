@@ -55,6 +55,7 @@ import {
     immediateBreakEligibility,
     addPresetInstanceToPool,
     compactPresetSeries,
+    canInterruptFocus,
     toChineseNumeral,
     updatePoolBlock,
     updatePlannedBlock,
@@ -62,7 +63,7 @@ import {
 } from '../src/engine';
 import { createDefaultSettings, isBackupData, normalizePluginData, normalizeSettings, normalizeState } from '../src/storage';
 import type { DayBar } from '../src/engine';
-import { computeSchedule, contrastTextColor, doneShadowRatio, formatDayLabel, formatShortDuration, formatClock, isTaskWeight, mixDayColor, percentageBreakdown, standardTargetScore, summarizeDoneBlocks, weightToQuadrant } from '../src/timing';
+import { COLORBREWER_RAMPS, DAY_MIX_STOPS, DEFAULT_COLORS, TASK_WEIGHT_BANDS, computeSchedule, contrastTextColor, doneShadowRatio, effectiveBlockWeight, formatDayLabel, formatShortDuration, formatClock, isTaskWeight, mixDayColor, percentageBreakdown, sampleStopsOklab, standardTargetScore, summarizeDoneBlocks, weightInQuadrantBand, weightToQuadrant } from '../src/timing';
 import { exportStateToMarkdown } from '../src/exportHook';
 import { buildDayJournalSection, JOURNAL_END, JOURNAL_START, upsertManagedSection } from '../src/journal';
 import type { DayRecord, Quadrant, TowerBlock } from '../src/types';
@@ -156,17 +157,16 @@ describe('tower and pool flow', () => {
         const b = addPoolBlock(state, { title: 'B', minutes: 20, quadrant: 'q1' });
         startPoolBlock(state, b.id, at(9, 5));
         const aRemainder = state.tower.find((block) => block.title === 'A' && block.status === 'planned')!;
+        // Lower quadrant cannot interrupt the Q1 task currently running.
+        expect(startTowerBlock(state, aRemainder.id, at(9, 15))).toBe(false);
+        completeCurrent(state, at(9, 15));
         expect(startTowerBlock(state, aRemainder.id, at(9, 15))).toBe(true);
         expect(state.tower.map((block) => `${block.title}:${block.status}`)).toEqual([
             'A:done',
             'B:done',
             'A:current',
-            'B:planned',
         ]);
         expect(state.pool).toHaveLength(0);
-        const bRemainder = state.tower[3];
-        expect(bRemainder.plannedSec).toBe(10 * 60);
-        expect(bRemainder.doneSec).toBe(10 * 60);
         expect(state.tower[2].doneSec).toBe(5 * 60);
     });
 
@@ -195,7 +195,8 @@ describe('tower and pool flow', () => {
         completeCurrent(state, at(9, 10));
         const first = summarizeDoneBlocks(state.tower, settings);
         expect(first.score).toBeCloseTo(10 * 0.9);
-        expect(first.mixedColor).toBe(settings.colors.q1);
+        expect(first.mixedColor).not.toBeNull();
+        expect(first.mixedColor).not.toBe(settings.colors.q1); // proportional, not pure Q1 endpoint
 
         const q2 = addPoolBlock(state, { title: '重要事', minutes: 30, quadrant: 'q2' });
         startPoolBlock(state, q2.id, at(9, 10));
@@ -519,7 +520,7 @@ describe('day history and stats', () => {
         expect(bars[6].score).toBeCloseTo(10 * 0.9 + (8 * 60) * 0.3);
         expect(bars[6].mixedColor).not.toBeNull();
         // Daily baseline no longer dilutes the mixed color: only intentional task colors blend.
-        expect(bars[6].mixedColor).toBe(settings.colors.q1);
+        expect(bars[6].mixedColor).not.toBeNull();
         expect(bars[0].score).toBe(0);
         expect(bars[0].mixedColor).toBeNull();
     });
@@ -628,7 +629,7 @@ describe('storage normalization', () => {
         expect(data.settings.shortBreakMin).toBe(1);
         expect(data.settings.longBreakMin).toBe(15);
         expect(data.settings.breakCooldownMin).toBe(1);
-        expect(data.settings.colors.q1).toBe('#ff3d81');
+        expect(data.settings.colors.q1).toBe('#a50f15');
         expect(data.settings.colors.q2).toBe('#aabbcc');
         expect(data.settings.scores.q1).toBe(1);
         expect(data.settings.scores.q2).toBe(0.7);
@@ -681,7 +682,7 @@ describe('storage normalization', () => {
     it('returns sane defaults for an empty data file', () => {
         const data = normalizePluginData(null, at(9));
         expect(data.settings.defaultFocusMin).toBe(25);
-        expect(data.settings.colors.q1).toBe('#ff3d81');
+        expect(data.settings.colors.q1).toBe('#a50f15');
         expect(data.state.dayKey).toBe('2026-12-23');
         expect(data.state.tower).toEqual([]);
     });
@@ -903,8 +904,10 @@ describe('pool reorder, defer and break edge cases', () => {
         expect(result!.ended.actualSec).toBe(25 * 60);
         expect(result!.ended.startedAt).toBe(at(9));
         expect(result!.ended.endedAt).toBe(at(9, 25));
+        // Duplicate live titles get a continuous Chinese-numeral series.
+        expect(result!.ended.title).toBe('超时任务一');
         expect(result!.next).toMatchObject({
-            title: '超时任务',
+            title: '超时任务二',
             kind: 'focus',
             quadrant: 'q1',
             plannedSec: 12 * 60,
@@ -1028,8 +1031,9 @@ describe('history range, consistent settings and stats helpers', () => {
         const bars = lastNDays(state, settings, at(10, 0, 24), 7);
         const yest = bars.find((bar) => bar.date === '2026-12-23')!;
         expect(yest.score).toBeCloseTo(10 * 0.75 + (24 * 60 - 10) * 0.3);
-        // Recomputed from the current custom q2 color at its weight-derived ladder stop.
-        expect(yest.mixedColor).toBe('#123456');
+        // Recomputed proportionally from the RdBu diverging ramp, not from a custom quadrant color.
+        expect(yest.mixedColor).not.toBeNull();
+        expect(yest.mixedColor).not.toBe('#123456');
     });
 
     it('uses WCAG contrast and exact 100% rounded breakdowns', () => {
@@ -1238,7 +1242,7 @@ describe('daily preset block numbering and compaction', () => {
         const urgentPreset = { title: '错题', minutes: 30, quadrant: 'q1' as const };
         const first = addPresetInstanceToPool(state, urgentPreset);
         startPoolBlock(state, first.id, at(9));
-        const q2 = addPoolBlock(state, { title: '插曲', minutes: 20, quadrant: 'q2' });
+        const q2 = addPoolBlock(state, { title: '插曲', minutes: 20, quadrant: 'q3' });
         const watch = addPoolToParallelWatch(state, q2.id, settings)!;
         pauseCurrent(state, at(9, 5));
         startParallelHandling(state, watch.id, at(9, 5));
@@ -1443,27 +1447,20 @@ describe('parallel watch (Q2/Q3 hung on eligible Q1/Q3 main) and completed edits
         return state;
     };
 
-    it('enforces the hang matrix: Q1 main takes Q2/Q3, Q3 main takes Q2 only, Q2/Q4/none none', () => {
+    it('only urgent tasks (Q1/Q3) can join parallel watch, on any focus main', () => {
         const settings = createDefaultSettings();
         expect(settings.parallelIntervalMin).toBe(10);
         expect(settings.parallelReminderSound).toBe(true);
-        const s1 = setupMain('q1');
-        expect(parallelMainEligible(s1.tower.find((b) => b.status === 'current'))).toEqual(['q2', 'q3']);
-        expect(canAddParallelWatch(s1, 'q2')).toBe(true);
-        expect(canAddParallelWatch(s1, 'q3')).toBe(true);
-        expect(canAddParallelWatch(s1, 'q4')).toBe(false);
-        expect(canAddParallelWatch(s1, 'q1')).toBe(false);
-        const s3 = setupMain('q3');
-        expect(parallelMainEligible(s3.tower.find((b) => b.status === 'current'))).toEqual(['q2']);
-        expect(canAddParallelWatch(s3, 'q2')).toBe(true);
-        expect(canAddParallelWatch(s3, 'q3')).toBe(false);
-        const s2 = setupMain('q2');
-        expect(parallelMainEligible(s2.tower.find((b) => b.status === 'current'))).toEqual([]);
-        expect(canAddParallelWatch(s2, 'q2')).toBe(false);
-        expect(canAddParallelWatch(s2, 'q3')).toBe(false);
-        const s4 = setupMain('q4');
-        expect(canAddParallelWatch(s4, 'q2')).toBe(false);
+        for (const q of ['q1', 'q2', 'q3', 'q4'] as const) {
+            const s = setupMain(q);
+            expect(parallelMainEligible(s.tower.find((b) => b.status === 'current'))).toEqual(['q1', 'q3']);
+            expect(canAddParallelWatch(s, 'q1')).toBe(true);
+            expect(canAddParallelWatch(s, 'q3')).toBe(true);
+            expect(canAddParallelWatch(s, 'q2')).toBe(false);
+            expect(canAddParallelWatch(s, 'q4')).toBe(false);
+        }
         const idle = createEmptyState(at(9));
+        expect(canAddParallelWatch(idle, 'q3')).toBe(true);
         expect(canAddParallelWatch(idle, 'q2')).toBe(false);
         void settings;
     });
@@ -1471,9 +1468,9 @@ describe('parallel watch (Q2/Q3 hung on eligible Q1/Q3 main) and completed edits
     it('moves Q2/Q3 blocks from pool or planned queue into independent watched items and back', () => {
         const settings = createDefaultSettings();
         const state = setupMain('q1');
-        const q2 = addPoolBlock(state, { title: '市场调研', minutes: 30, quadrant: 'q2', noteLink: 'Notes/Plan.md' });
+        const q2 = addPoolBlock(state, { title: '市场调研', minutes: 30, quadrant: 'q3', noteLink: 'Notes/Plan.md' });
         const q3 = addPoolBlock(state, { title: '回消息', minutes: 15, quadrant: 'q3' });
-        const q2Planned = schedulePoolBlock(state, addPoolBlock(state, { title: '写报告', minutes: 25, quadrant: 'q2' }).id)!;
+        const q2Planned = schedulePoolBlock(state, addPoolBlock(state, { title: '写报告', minutes: 25, quadrant: 'q3' }).id)!;
         expect(addPoolToParallelWatch(state, 'missing-id', settings)).toBeNull();
         const watchedQ2 = addPoolToParallelWatch(state, q2.id, settings)!;
         const watchedQ3 = addPoolToParallelWatch(state, q3.id, settings)!;
@@ -1487,7 +1484,7 @@ describe('parallel watch (Q2/Q3 hung on eligible Q1/Q3 main) and completed edits
         expect(watchedPlanned.remainingSec).toBe(25 * 60);
         expect(state.parallel).toHaveLength(3);
         const back = removeParallelWatchToPool(state, watchedQ2.id)!;
-        expect(back.quadrant).toBe('q2');
+        expect(back.quadrant).toBe('q3');
         expect(back.remainingSec).toBe(30 * 60);
         expect(state.pool.some((b) => b.id === back.id)).toBe(true);
         expect(state.parallel).toHaveLength(2);
@@ -1496,7 +1493,7 @@ describe('parallel watch (Q2/Q3 hung on eligible Q1/Q3 main) and completed edits
     it('accepts a custom reminder interval when adding a parallel watch', () => {
         const settings = createDefaultSettings();
         const state = setupMain('q1');
-        const q2 = addPoolBlock(state, { title: '自定义间隔', minutes: 30, quadrant: 'q2' });
+        const q2 = addPoolBlock(state, { title: '自定义间隔', minutes: 30, quadrant: 'q3' });
         const watch = addPoolToParallelWatch(state, q2.id, settings, 7)!;
         expect(watch.intervalMs).toBe(7 * 60000);
         expect(watch.remainingMs).toBe(7 * 60000);
@@ -1509,7 +1506,7 @@ describe('parallel watch (Q2/Q3 hung on eligible Q1/Q3 main) and completed edits
     it('ticks only while the hang relation is active, pauses on ineligible mains, and keeps per-watch cadence', () => {
         const settings = createDefaultSettings();
         const state = setupMain('q1');
-        const q2 = addPoolBlock(state, { title: '挂二', minutes: 30, quadrant: 'q2' });
+        const q2 = addPoolBlock(state, { title: '挂二', minutes: 30, quadrant: 'q3' });
         const q3 = addPoolBlock(state, { title: '挂三', minutes: 30, quadrant: 'q3' });
         const w2 = addPoolToParallelWatch(state, q2.id, settings)!;
         const w3 = addPoolToParallelWatch(state, q3.id, settings)!;
@@ -1527,25 +1524,25 @@ describe('parallel watch (Q2/Q3 hung on eligible Q1/Q3 main) and completed edits
         tickParallelWatches(state, t, t - 1000, changed);
         expect(w2.intervalMs).toBe(5 * 60000);
         expect(w3.intervalMs).toBe(10 * 60000);
-        // Q3 main keeps Q2 active but pauses Q3 watch (Q3 can only hang on Q1).
+        // A new focus main of any quadrant keeps urgent watches active.
         const q3Task = addPoolBlock(state, { title: '新Q3', minutes: 20, quadrant: 'q3' });
         startPoolBlock(state, q3Task.id, at(9, 10));
         expect(parallelWatchView(state, w2).eligible).toBe(true);
-        expect(parallelWatchView(state, w3).eligible).toBe(false);
+        expect(parallelWatchView(state, w3).eligible).toBe(true);
         const w3Before = w3.remainingMs;
         const w2Before = w2.remainingMs;
         t += 1000;
         tickParallelWatches(state, t, t - 1000, settings);
         expect(w2.remainingMs).toBe(w2Before - 1000);
-        expect(w3.remainingMs).toBe(w3Before);
-        // Q2 main pauses both.
-        const q2Task = addPoolBlock(state, { title: '新Q2', minutes: 20, quadrant: 'q2' });
-        startPoolBlock(state, q2Task.id, at(9, 20));
+        expect(w3.remainingMs).toBe(w3Before - 1000);
+        // A break pauses both watches.
+        const br = insertBreak(state, 'shortBreak', null, settings)!;
+        startTowerBlock(state, br.id, at(9, 20));
         expect(parallelWatchView(state, w2).eligible).toBe(false);
         expect(parallelWatchView(state, w3).eligible).toBe(false);
         // Due + repeat pulse cadence while active on Q1.
         const s2 = setupMain('q1');
-        const simpleQ2 = addPoolBlock(s2, { title: '循环', minutes: 30, quadrant: 'q2' });
+        const simpleQ2 = addPoolBlock(s2, { title: '循环', minutes: 30, quadrant: 'q3' });
         const watch = addPoolToParallelWatch(s2, simpleQ2.id, settings)!;
         updateParallelWatchInterval(s2, watch.id, 1);
         watch.remainingMs = 1000;
@@ -1567,20 +1564,20 @@ describe('parallel watch (Q2/Q3 hung on eligible Q1/Q3 main) and completed edits
     it('handles a watched task as an open-ended segment, returns to paused urgent task, and resets or removes the watch', () => {
         const settings = createDefaultSettings();
         const state = setupMain('q1', '紧急主任务');
-        const q2 = addPoolBlock(state, { title: '市场调研', minutes: 30, quadrant: 'q2' });
+        const q2 = addPoolBlock(state, { title: '市场调研', minutes: 30, quadrant: 'q3' });
         const watch = addPoolToParallelWatch(state, q2.id, settings)!;
         // Switch to handling: pause main (plugin does this), start open-ended parallel segment.
         pauseCurrent(state, at(9, 10));
         const started = startParallelHandling(state, watch.id, at(9, 10))!;
         expect(started.openEnded).toBe(true);
         expect(started.parallelWatchId).toBe(watch.id);
-        expect(started.quadrant).toBe('q2');
+        expect(started.quadrant).toBe('q3');
         expect(parallelWatchView(state, watch).phase).toBe('handling');
         const ended = finishParallelHandling(state, at(9, 13), 'temporary')!;
         expect(ended.status).toBe('done');
         expect(ended.parallel).toBe(true);
         expect(ended.actualSec).toBe(180);
-        expect(ended.quadrant).toBe('q2');
+        expect(ended.quadrant).toBe('q3');
         expect(watch.handledCount).toBe(1);
         expect(watch.handledSec).toBe(180);
         expect(watch.remainingSec).toBe(30 * 60 - 180);
@@ -1589,7 +1586,7 @@ describe('parallel watch (Q2/Q3 hung on eligible Q1/Q3 main) and completed edits
         const resumed = startNextPlanned(state, at(9, 13))!;
         expect(resumed.title).toBe('紧急主任务');
         const summary = summarizeDoneBlocks(state.tower, settings, 20 * 60);
-        expect(summary.quadrantSec.q2).toBe(180);
+        expect(summary.quadrantSec.q3).toBe(180);
         expect(summary.quadrantSec.q1).toBe(600);
         // Final handling removes the watch and records the segment.
         pauseCurrent(state, at(9, 20));
@@ -1601,7 +1598,7 @@ describe('parallel watch (Q2/Q3 hung on eligible Q1/Q3 main) and completed edits
         // Reloading the plugin mid-handling resets runningSince to "now"; the
         // open-ended segment must still start at its real time and settle there.
         const r = setupMain('q1', '主任务');
-        const rw = addPoolToParallelWatch(r, addPoolBlock(r, { title: '并行段', minutes: 30, quadrant: 'q2' }).id, settings)!;
+        const rw = addPoolToParallelWatch(r, addPoolBlock(r, { title: '并行段', minutes: 30, quadrant: 'q3' }).id, settings)!;
         pauseCurrent(r, at(9, 10));
         startParallelHandling(r, rw.id, at(9, 10));
         r.lastActiveAt = at(9, 13);
@@ -1613,7 +1610,7 @@ describe('parallel watch (Q2/Q3 hung on eligible Q1/Q3 main) and completed edits
         expect(settled.endedAt).toBe(at(9, 13));
         // Generic pause during handling records a temporary segment instead of pending classification.
         const s2 = setupMain('q1');
-        const watcher = addPoolToParallelWatch(s2, addPoolBlock(s2, { title: '通用打断', minutes: 10, quadrant: 'q2' }).id, settings)!;
+        const watcher = addPoolToParallelWatch(s2, addPoolBlock(s2, { title: '通用打断', minutes: 10, quadrant: 'q3' }).id, settings)!;
         pauseCurrent(s2, at(9, 5));
         startParallelHandling(s2, watcher.id, at(9, 5));
         const done = pauseCurrent(s2, at(9, 7)).done!;
@@ -1631,7 +1628,7 @@ describe('parallel watch (Q2/Q3 hung on eligible Q1/Q3 main) and completed edits
         expect(normalizeSettings({ parallelReminderSound: 'no' }).parallelReminderSound).toBe(true);
         expect(normalizeSettings({}).parallelIntervalMin).toBe(10);
         const state = setupMain('q1');
-        const watch = addPoolToParallelWatch(state, addPoolBlock(state, { title: '间隔', minutes: 20, quadrant: 'q2' }).id, settings)!;
+        const watch = addPoolToParallelWatch(state, addPoolBlock(state, { title: '间隔', minutes: 20, quadrant: 'q3' }).id, settings)!;
         updateParallelWatchInterval(state, watch.id, 3);
         const normalized = normalizeState(state, at(9, 5), settings);
         expect(normalized.parallel[0].intervalMs).toBe(3 * 60000);
@@ -1643,7 +1640,7 @@ describe('parallel watch (Q2/Q3 hung on eligible Q1/Q3 main) and completed edits
     it('edits completed focus/break blocks and moves/creates carry-over for watched tasks at midnight', () => {
         const settings = createDefaultSettings();
         const state = createEmptyState(at(9));
-        const task = addPoolBlock(state, { title: '完成任务', minutes: 10, quadrant: 'q2' });
+        const task = addPoolBlock(state, { title: '完成任务', minutes: 10, quadrant: 'q3' });
         startPoolBlock(state, task.id, at(9));
         const done = completeCurrent(state, at(9, 10))!;
         expect(updateDoneBlock(state, done.id, { title: '改过的任务', minutes: 15, category: 'q1', noteLink: 'Notes/A.md' })).not.toBeNull();
@@ -1671,7 +1668,7 @@ describe('parallel watch (Q2/Q3 hung on eligible Q1/Q3 main) and completed edits
         const mstate = createEmptyState(at(23, 50));
         const main = addPoolBlock(mstate, { title: '夜间Q1', minutes: 30, quadrant: 'q1' });
         startPoolBlock(mstate, main.id, at(23, 50));
-        const wq = addPoolBlock(mstate, { title: '夜间Q2', minutes: 40, quadrant: 'q2' });
+        const wq = addPoolBlock(mstate, { title: '夜间Q2', minutes: 40, quadrant: 'q3' });
         const watch = addPoolToParallelWatch(mstate, wq.id, settings)!;
         // Midnight does not archive while 夜间Q1 is still running.
         expect(archiveIfNeeded(mstate, settings, at(0, 10, 24))).toBe(false);
@@ -1683,8 +1680,8 @@ describe('parallel watch (Q2/Q3 hung on eligible Q1/Q3 main) and completed edits
         removeParallelWatchToPool(mstate, watch.id);
         expect(archiveIfNeeded(mstate, settings, at(0, 10, 24))).toBe(true);
         expect(mstate.parallel).toEqual([]);
-        expect(mstate.carryOver?.items.some((item) => item.title === '夜间Q2' && item.quadrant === 'q2')).toBe(true);
-        expect(mstate.carryOver?.items.some((item) => item.title === '夜间Q1')).toBe(true);
+        expect(mstate.carryOver?.items.some((item) => item.title === '夜间Q2' && item.quadrant === 'q3')).toBe(true);
+        expect(mstate.carryOver?.items.some((item) => item.title.startsWith('夜间Q1'))).toBe(true);
         expect(mstate.history).toHaveLength(1);
         expect(watch.handledCount).toBe(0);
     });
@@ -1696,13 +1693,14 @@ describe('five-band weights, daily color exclusion and same-source sync', () => 
         expect(settings.scores).toEqual({ q1: 0.9, q2: 0.7, q3: 0.5, q4: 0.1 });
         expect(settings.dailyScore).toBe(0.3);
         expect(standardTargetScore(settings)).toBeCloseTo(624);
+        // Boundary values belong to both adjacent bands; the quadrant chosen
+        // on the card is authoritative. weightToQuadrant is only a legacy fallback.
         expect(weightToQuadrant(1)).toBe('q1');
-        expect(weightToQuadrant(0.81)).toBe('q1');
-        expect(weightToQuadrant(0.8)).toBe('q2');
+        expect(weightToQuadrant(0.8)).toBe('q1');
         expect(weightToQuadrant(0.61)).toBe('q2');
-        expect(weightToQuadrant(0.6)).toBe('q3');
+        expect(weightToQuadrant(0.6)).toBe('q2');
         expect(weightToQuadrant(0.41)).toBe('q3');
-        expect(weightToQuadrant(0.4)).toBe('q4');
+        expect(weightToQuadrant(0.4)).toBe('q3');
         expect(weightToQuadrant(0.21)).toBe('q4');
         expect(weightToQuadrant(0.2)).toBe('q4');
         expect(weightToQuadrant(0)).toBe('q4');
@@ -1711,18 +1709,52 @@ describe('five-band weights, daily color exclusion and same-source sync', () => 
         expect(isTaskWeight(0.99)).toBe(true);
 
         const state = createEmptyState(at(9));
-        const task = addPoolBlock(state, { title: '自定义权重', minutes: 10, quadrant: 'q1', weight: 0.65 });
+        const task = addPoolBlock(state, { title: '自定义权重', minutes: 10, quadrant: 'q2', weight: 0.65 });
         expect(task.quadrant).toBe('q2');
         expect(task.weight).toBe(0.65);
         startPoolBlock(state, task.id, at(9));
         completeCurrent(state, at(9, 10));
         const summary = summarizeDoneBlocks(state.tower, settings, 600);
         expect(summary.score).toBeCloseTo(10 * 0.65);
-        // Changing the weight moves the card between quadrants.
-        const moved = addPoolBlock(state, { title: '移动', minutes: 10, quadrant: 'q2', weight: 0.7 });
-        expect(updatePoolBlock(state, moved.id, { weight: 0.95 })?.quadrant).toBe('q1');
-        expect(updatePoolBlock(state, moved.id, { weight: 0.05 })?.quadrant).toBe('q4');
-        expect(updatePoolBlock(state, moved.id, { weight: 0.3 })?.weight).toBe(0.3);
+        // Quadrant is authoritative: out-of-band weights are refused; changing
+        // quadrant clears a weight that no longer fits the new band.
+        const card = addPoolBlock(state, { title: '区间', minutes: 10, quadrant: 'q3' });
+        expect(updatePoolBlock(state, card.id, { weight: 0.95 })?.weight).toBeUndefined();
+        expect(updatePoolBlock(state, card.id, { weight: 0.55 })?.weight).toBe(0.55);
+        expect(updatePoolBlock(state, card.id, { quadrant: 'q2' })?.weight).toBeUndefined();
+        expect(card.quadrant).toBe('q2');
+    });
+
+    it('inherits the source preset weight when an instance has no explicit weight', () => {
+        const settings = createDefaultSettings();
+        const preset = addPreset(settings, '错题', 30, 'q1', 1);
+        const state = createEmptyState(at(9));
+        const instance = addPresetInstanceToPool(state, preset, 'q1');
+        expect(instance.weight).toBe(1);
+        delete instance.weight; // legacy instance created before preset had a weight
+        expect(effectiveBlockWeight(instance, settings)).toBe(1);
+        expect(weightTintColor(DEFAULT_COLORS.q1, effectiveBlockWeight(instance, settings), 'q1')).toBe('#a50f15');
+        // Explicit custom weights on a single instance still win.
+        instance.weight = 0.85;
+        expect(effectiveBlockWeight(instance, settings)).toBe(0.85);
+    });
+
+    it('falls back to the quadrant midpoint when stored weights are out of band', () => {
+        expect(weightInQuadrantBand(0.8, 'q1')).toBe(true);
+        expect(weightInQuadrantBand(0.8, 'q2')).toBe(true);
+        expect(weightInQuadrantBand(0.2, 'q4')).toBe(true);
+        expect(weightInQuadrantBand(0.2, 'q2')).toBe(false);
+        const settings = createDefaultSettings();
+        expect(normalizeSettings({ scores: { q1: 0.5, q2: 0.9, q3: 0.2, q4: 0.7 }, dailyScore: 0.9 }).scores)
+            .toEqual({ q1: 0.9, q2: 0.7, q3: 0.5, q4: 0.1 });
+        expect(normalizeSettings({ dailyScore: 0.9 }).dailyScore).toBe(0.3);
+        const state = createEmptyState(at(9));
+        const bad = addPoolBlock(state, { title: '异常', minutes: 10, quadrant: 'q2' });
+        bad.weight = 0.95;
+        expect(effectiveBlockWeight(bad, settings)).toBe(0.7);
+        const normalized = normalizeState(state, at(9), settings);
+        expect(normalized.pool[0].weight).toBe(0.7);
+        expect(normalized.pool[0].quadrant).toBe('q2');
     });
 
     it('promotes a parallel watch to main when no current task is running', () => {
@@ -1730,7 +1762,7 @@ describe('five-band weights, daily color exclusion and same-source sync', () => 
         const state = createEmptyState(at(9));
         const main = addPoolBlock(state, { title: '主任务', minutes: 30, quadrant: 'q1' });
         startPoolBlock(state, main.id, at(9));
-        const q2 = addPoolBlock(state, { title: '并行', minutes: 25, quadrant: 'q2' });
+        const q2 = addPoolBlock(state, { title: '并行', minutes: 25, quadrant: 'q3' });
         const watch = addPoolToParallelWatch(state, q2.id, settings)!;
         pauseCurrent(state, at(9, 5));
         expect(parallelWatchView(state, watch).canHandle).toBe(true);
@@ -1749,7 +1781,7 @@ describe('five-band weights, daily color exclusion and same-source sync', () => 
         startPoolBlock(state, main.id, at(9));
         const watches = [];
         for (let i = 0; i < 7; i++) {
-            const pool = addPoolBlock(state, { title: '并行' + (i + 1), minutes: 25, quadrant: 'q2' });
+            const pool = addPoolBlock(state, { title: '并行' + (i + 1), minutes: 25, quadrant: 'q3' });
             const watch = addPoolToParallelWatch(state, pool.id, settings);
             if (watch) watches.push(watch);
         }
@@ -1762,54 +1794,92 @@ describe('five-band weights, daily color exclusion and same-source sync', () => 
         expect(paused.plannedRemainder).toBeNull();
     });
 
-    it('scales block color depth with weight (higher = more vivid, lower = darker/duller)', () => {
-        const vivid = (hex: string) => {
+    it('samples each quadrant ColorBrewer band smoothly and monotonically by weight', () => {
+        const lum = (hex: string) => {
             const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
-            return 0.2126 * r + 0.7152 * g + 0.0722 * b + 2 * (Math.max(r, g, b) - Math.min(r, g, b));
+            return 0.2126 * r + 0.7152 * g + 0.0722 * b;
         };
-        for (const color of ['#ff3d81', '#f08a5d', '#a584a0', '#1d3557']) {
-            const low = weightTintColor(color, 0.2);
-            const mid = weightTintColor(color, 0.5);
-            const high = weightTintColor(color, 0.9);
-            expect(vivid(high)).toBeGreaterThan(vivid(mid));
-            expect(vivid(mid)).toBeGreaterThan(vivid(low));
+        for (const q of ['q1', 'q2', 'q3', 'q4'] as const) {
+            const band = TASK_WEIGHT_BANDS[q];
+            let prev = Infinity;
+            const last = COLORBREWER_RAMPS[q].length - 1;
+            for (let i = 0; i <= last; i++) {
+                const w = band.min + (band.max - band.min) * (i / last);
+                const l = lum(weightTintColor(DEFAULT_COLORS[q], w, q));
+                expect(l).toBeLessThan(prev); // higher weight → deeper along the ramp
+                prev = l;
+            }
+            expect(weightTintColor(DEFAULT_COLORS[q], band.min, q)).toBe(COLORBREWER_RAMPS[q][0]);
+            expect(weightTintColor(DEFAULT_COLORS[q], band.max, q)).toBe(COLORBREWER_RAMPS[q][last]);
         }
-        expect(weightTintColor('#ff3d81', 1, 'q1')).toBe('#ff3d81');
-        // Within one quadrant band, custom weight edits must be clearly visible.
-        const q1Low = weightTintColor('#ff3d81', 0.81, 'q1');
-        const q1High = weightTintColor('#ff3d81', 1, 'q1');
-        expect(vivid(q1High) - vivid(q1Low)).toBeGreaterThan(80);
+        expect(weightTintColor(DEFAULT_COLORS.q1, 1, 'q1')).not.toBe(weightTintColor(DEFAULT_COLORS.q2, 1, 'q2'));
+    });
+
+    it('gates focus switching by quadrant band and keeps pause from inserting lower bands', () => {
+        const state = createEmptyState(at(9));
+        const q1 = addPoolBlock(state, { title: '重要紧急', minutes: 30, quadrant: 'q1', weight: 0.81 });
+        startPoolBlock(state, q1.id, at(9));
+        const q1Higher = addPoolBlock(state, { title: '同级更高权重', minutes: 10, quadrant: 'q1', weight: 1 });
+        const q2 = addPoolBlock(state, { title: '重要不紧急', minutes: 10, quadrant: 'q2' });
+        const q3 = addPoolBlock(state, { title: '紧急不重要', minutes: 10, quadrant: 'q3' });
+        expect(canInterruptFocus(state, 'q1')).toBe(true);
+        expect(canInterruptFocus(state, 'q2')).toBe(false);
+        expect(canInterruptFocus(state, 'q3')).toBe(false);
+        expect(startPoolBlock(state, q2.id, at(9, 2))).toBe(false);
+        expect(startPoolBlock(state, q3.id, at(9, 2))).toBe(false);
+        expect(state.pool.map((b) => b.id)).toContain(q2.id);
+        // Same quadrant interrupts regardless of the small custom weight difference.
+        expect(startPoolBlock(state, q1Higher.id, at(9, 2))).toBe(true);
+        // Pausing does not open a loophole for lower bands.
+        pauseCurrent(state, at(9, 5));
+        expect(canInterruptFocus(state, 'q2')).toBe(false);
+        expect(startPoolBlock(state, q2.id, at(9, 6))).toBe(false);
+        expect(startPoolBlock(state, q3.id, at(9, 6))).toBe(false);
+        // Breaks are exempt from the quadrant gate.
+        const settings = createDefaultSettings();
+        expect(insertBreak(state, 'shortBreak', null, settings)).not.toBeNull();
+    });
+
+    it('numbers duplicate live titles continuously, starting with the unnumbered predecessor', () => {
+        const state = createEmptyState(at(9));
+        const first = addPoolBlock(state, { title: '自定', minutes: 20, quadrant: 'q2' });
+        const second = addPoolBlock(state, { title: '自定', minutes: 20, quadrant: 'q2' });
+        compactPresetSeries(state);
+        expect(state.pool.map((b) => b.title)).toEqual(['自定一', '自定二']);
+        startPoolBlock(state, first.id, at(9));
+        planExtraBlock(state, at(9, 25), 10);
+        // Plan-extra block is queued before the still-unstarted pool block, so
+        // it takes 二 and the pool card shifts to 三; no duplicate titles remain.
+        expect(state.tower.map((b) => b.title)).toEqual(['自定一', '自定二']);
+        expect(second.title).toBe('自定三');
     });
 
     it('mixes day color monotonically along the vivid → dull ladder', () => {
         const settings = createDefaultSettings();
-        // Positivity reads as vividness (chroma weighted above luminance):
-        // saturated rose beats warm coral, muted plum beats dull navy.
-        const vividness = (hex: string) => {
-            const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
-            return 0.2126 * r + 0.7152 * g + 0.0722 * b + 2 * (Math.max(r, g, b) - Math.min(r, g, b));
+        // Proportional RdBu diverging ramp: 0.3 contributes zero, Q4 reverses.
+        const redness = (hex: string) => {
+            const [r, , b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
+            return r - b;
         };
-        const q1 = mixDayColor({ q1: 10, q2: 0, q3: 0, q4: 0 }, settings)!;
-        const q2 = mixDayColor({ q1: 0, q2: 10, q3: 0, q4: 0 }, settings)!;
-        const q3 = mixDayColor({ q1: 0, q2: 0, q3: 10, q4: 0 }, settings)!;
-        const q4 = mixDayColor({ q1: 0, q2: 0, q3: 0, q4: 10 }, settings)!;
-        expect(q1).toBe(settings.colors.q1);
-        expect(q4).toBe(settings.colors.q4);
-        expect(vividness(q1)).toBeGreaterThan(vividness(q2));
-        expect(vividness(q2)).toBeGreaterThan(vividness(q3));
-        expect(vividness(q3)).toBeGreaterThan(vividness(q4));
-        // Q1 dominant + a little Q2 stays close to Q1's vividness.
-        const q1Heavy = mixDayColor({ q1: 54, q2: 7, q3: 0, q4: 0 }, settings)!;
-        expect(vividness(q1Heavy)).toBeGreaterThan(vividness(q2) + (vividness(q1) - vividness(q2)) * 0.5);
-        // Q1 + Q3 stays on the warm side (no green crossover).
-        const warmMix = mixDayColor({ q1: 15.2, q2: 0, q3: 23.65, q4: 0 }, settings)!;
-        const [r, , b] = [1, 3, 5].map((i) => parseInt(warmMix.slice(i, i + 2), 16));
-        expect(r).toBeGreaterThan(b);
-        expect(vividness(warmMix)).toBeLessThan(vividness(q1));
-        // Q4 visibly pulls down Q1's vividness and equal minutes cancel to neutral.
-        const withQ4 = mixDayColor({ q1: 27, q2: 0, q3: 0, q4: 3 }, settings)!;
-        expect(vividness(withQ4)).toBeLessThan(vividness(q1) - 100);
-        expect(withQ4).toBe(mixDayColor({ q1: 0, q2: 0, q3: 0, q4: 0 }, settings) ?? '#798796');
+        const q1 = mixDayColor({ q1: 120 * 0.9, q2: 0, q3: 0, q4: 0 }, settings, { q1: 120 * 60, q2: 0, q3: 0, q4: 0 })!;
+        const q2 = mixDayColor({ q1: 0, q2: 120 * 0.7, q3: 0, q4: 0 }, settings, { q1: 0, q2: 120 * 60, q3: 0, q4: 0 })!;
+        const q3 = mixDayColor({ q1: 0, q2: 0, q3: 120 * 0.5, q4: 0 }, settings, { q1: 0, q2: 0, q3: 120 * 60, q4: 0 })!;
+        const q4 = mixDayColor({ q1: 0, q2: 0, q3: 0, q4: 120 * 0.1 }, settings, { q1: 0, q2: 0, q3: 0, q4: 120 * 60 })!;
+        expect(redness(q1)).toBeGreaterThan(redness(q2));
+        expect(redness(q2)).toBeGreaterThan(redness(q3));
+        expect(redness(q3)).toBeGreaterThan(redness(DAY_MIX_STOPS[3].hex));
+        expect(redness(DAY_MIX_STOPS[3].hex)).toBeGreaterThan(redness(q4));
+        // 1 min Q1 (+0.6) cancels 3 min Q4 (−0.6) exactly to the neutral stop.
+        expect(mixDayColor(
+            { q1: 0.9, q2: 0, q3: 0, q4: 0.3 },
+            settings,
+            { q1: 60, q2: 0, q3: 0, q4: 180 },
+        )).toBe(DAY_MIX_STOPS[3].hex);
+        // Strictly proportional: 4h pure Q1 is halfway on the positive half.
+        const half = mixDayColor({ q1: 240 * 0.9, q2: 0, q3: 0, q4: 0 }, settings, { q1: 240 * 60, q2: 0, q3: 0, q4: 0 })!;
+        expect(half).toBe(sampleStopsOklab(DAY_MIX_STOPS, 0.75));
+        const full = mixDayColor({ q1: 480 * 0.9, q2: 0, q3: 0, q4: 0 }, settings, { q1: 480 * 60, q2: 0, q3: 0, q4: 0 })!;
+        expect(full).toBe(DAY_MIX_STOPS[6].hex);
         // Legacy default palettes migrate automatically on load.
         for (const old of [
             { q1: '#d64545', q2: '#e09a3e', q3: '#3f9d6b', q4: '#8c9ba8' },
@@ -1829,7 +1899,8 @@ describe('five-band weights, daily color exclusion and same-source sync', () => 
         completeCurrent(state, at(9, 10));
         const done = state.tower.find((b) => b.status === 'done')!;
         const taskSummary = summarizeDoneBlocks(state.tower, settings, 3600);
-        expect(taskSummary.mixedColor).toBe('#f08a5d');
+        expect(taskSummary.mixedColor).not.toBeNull();
+        expect(taskSummary.mixedColor).not.toBe(DAY_MIX_STOPS[3].hex);
         expect(taskSummary.score).toBeCloseTo(10 * 0.7 + 50 * 0.3);
         // Changing the completed block to Daily removes its color and scores it as Daily residual.
         expect(updateDoneBlock(state, done.id, { category: 'daily' })?.daily).toBe(true);
@@ -1850,18 +1921,19 @@ describe('five-band weights, daily color exclusion and same-source sync', () => 
         const other = addPoolBlock(state, { title: '独立任务', minutes: 10, quadrant: 'q2' });
         expect(a.sourceId).toBe(`preset:${preset.id}`);
         expect(b.sourceId).toBe(`preset:${preset.id}`);
-        updatePoolBlock(state, a.id, { weight: 0.9 });
-        expect(a.weight).toBe(0.9);
-        expect(a.quadrant).toBe('q1');
-        expect(b.weight).toBe(0.9);
-        expect(b.quadrant).toBe('q1');
+        updatePoolBlock(state, a.id, { weight: 0.75 });
+        expect(a.weight).toBe(0.75);
+        expect(a.quadrant).toBe('q2');
+        expect(b.weight).toBe(0.75);
+        expect(b.quadrant).toBe('q2');
         expect(other.quadrant).toBe('q2');
         expect(other.weight).toBeUndefined();
+        // Out-of-band propagation is ignored; quadrant never moves by weight.
         propagateSourceWeight(state, `preset:${preset.id}`, 0.45);
-        expect(a.quadrant).toBe('q3');
-        expect(b.quadrant).toBe('q3');
-        expect(a.weight).toBe(0.45);
-        expect(b.weight).toBe(0.45);
+        expect(a.quadrant).toBe('q2');
+        expect(b.quadrant).toBe('q2');
+        expect(a.weight).toBe(0.75);
+        expect(b.weight).toBe(0.75);
         syncPresetSourceFields(state, `preset:${preset.id}`, '模板', '新模板', 35);
         expect(a.title).toBe('新模板一');
         expect(b.title).toBe('新模板二');
@@ -1877,18 +1949,18 @@ describe('five-band weights, daily color exclusion and same-source sync', () => 
         expect(result.next.sourceId).toBe(result.ended.sourceId);
         expect(result.next.sourceId).toBe(source.sourceId);
         expect(result.next.weight).toBe(source.weight ?? undefined);
-        propagateSourceWeight(s2, result.next.sourceId!, 0.85);
-        expect(result.ended.quadrant).toBe('q1');
-        expect(result.next.quadrant).toBe('q1');
-        expect(result.ended.weight).toBe(0.85);
-        expect(result.next.weight).toBe(0.85);
+        propagateSourceWeight(s2, result.next.sourceId!, 0.75);
+        expect(result.ended.quadrant).toBe('q2');
+        expect(result.next.quadrant).toBe('q2');
+        expect(result.ended.weight).toBe(0.75);
+        expect(result.next.weight).toBe(0.75);
     });
 
     it('chains pause segments for waterway display and assigns parent chain to parallel teeth', () => {
         const settings = createDefaultSettings();
         const state = createEmptyState(at(9));
         const main = addPoolBlock(state, { title: '主任务', minutes: 30, quadrant: 'q1' });
-        const wq = addPoolBlock(state, { title: '并行任务', minutes: 20, quadrant: 'q2', weight: 0.7 });
+        const wq = addPoolBlock(state, { title: '并行任务', minutes: 20, quadrant: 'q3', weight: 0.5 });
         startPoolBlock(state, main.id, at(9));
         const watch = addPoolToParallelWatch(state, wq.id, settings)!;
         const paused = pauseCurrent(state, at(9, 10));

@@ -1,6 +1,6 @@
 import { ItemView, Menu, Notice, WorkspaceLeaf, setIcon } from 'obsidian';
 import type FakeTimePlugin from '../main';
-import { MAX_PARALLEL_WATCHES, breakReminderState, canAddParallelWatch, immediateBreakEligibility, parallelWatchView, toChineseNumeral, type BreakEligibility } from './engine';
+import { MAX_PARALLEL_WATCHES, breakReminderState, canAddParallelWatch, canInterruptFocus, immediateBreakEligibility, parallelWatchView, toChineseNumeral, type BreakEligibility } from './engine';
 import {
     QUADRANTS,
     type ParallelWatch,
@@ -453,16 +453,16 @@ export class FakeTimeView extends ItemView {
         if (ended) new UrgentClassifyModal(this.app, this.plugin, ended.id, true).open();
     }
 
-    private parallelUnavailableTip(quadrant: 'q2' | 'q3'): string {
-        return quadrant === 'q2'
-            ? tt('Q2 can join parallel watch only while a Q1 or Q3 main task is running')
-            : tt('Q3 can join parallel watch only while a Q1 main task is running');
+    private parallelUnavailableTip(quadrant: 'q1' | 'q2' | 'q3' | 'q4'): string {
+        return quadrant === 'q1' || quadrant === 'q3'
+            ? tt('Parallel watch limit reached')
+            : tt('Only urgent tasks (Q1/Q3) can join parallel watch');
     }
 
     private parallelStatusText(watch: ParallelWatch, view: ReturnType<typeof parallelWatchView>): string {
         if (view.phase === 'handling') return tt('Handling…');
         if (view.phase === 'waiting') {
-            const waiting = watch.quadrant === 'q2' ? tt('Waiting for Q1 or Q3') : tt('Waiting for Q1');
+            const waiting = tt('Waiting for a main task');
             return watch.due ? `${tt('Due')} · ${waiting}` : waiting;
         }
         if (view.phase === 'due') return tt('Time to handle');
@@ -582,11 +582,11 @@ export class FakeTimeView extends ItemView {
         const RULER = scrollWidth < 300 ? 22 : scrollWidth < 460 ? 26 : 32;
         const LEFT_SLOT = CH;
         const MAX_LANE = 6;
-        // Parallel lanes are half-width so six fit in the previous three-lane gutter.
+        // Both gutters hold 6 channel widths, symmetric left and right.
         const LANE_CH = Math.max(4, Math.floor(CH / 2));
         const BASE_L = RULER + 2 * CH + LEFT_SLOT;
         const BASE_R = Math.max(BASE_L + 60, scrollWidth - (RULER + MAX_LANE * LANE_CH));
-        return { CH, BASE_L, BASE_R, chL: BASE_L - LEFT_SLOT, MAX_LANE, LANE_CH };
+        return { CH, BASE_L, BASE_R, chL: BASE_L - LANE_CH, MAX_LANE, LANE_CH };
     }
 
     /**
@@ -701,9 +701,9 @@ export class FakeTimeView extends ItemView {
             if (!block.quadrant) return DAILY_COLOR;
             return weightTintColor(quadrantColor(settings, block.quadrant), effectiveBlockWeight(block, settings), block.quadrant);
         };
-        const filled = (color: string, solid: boolean): string => solid
+        const filled = (color: string, solid: boolean, rest: boolean): string => solid
             ? color
-            : `color-mix(in srgb, ${color} 42%, var(--background-primary))`;
+            : `color-mix(in srgb, ${color} ${rest ? 42 : 75}%, var(--background-primary))`;
 
         // ---- Group blocks into tasks ----
         interface Task {
@@ -741,7 +741,7 @@ export class FakeTimeView extends ItemView {
                     contLane: 0,
                     interrupted: false,
                     hasContinuation: false,
-                    rest: false,
+                    rest: block.kind !== 'focus' || block.daily === true || !block.quadrant,
                     firstStart: iv.start,
                     lastEnd: iv.end,
                 });
@@ -825,14 +825,16 @@ export class FakeTimeView extends ItemView {
         }
         for (const t of parallelTasks) t.lane = Math.min(MAX_PARALLEL_WATCHES - 1, Math.max(0, t.lane));
 
-        // Continuation channels: separate overlapping paused tasks so each
-        // "still to finish" spine stays distinct on the left of the tower.
-        const contEnds: number[] = [];
-        for (const t of tasks.filter((x) => x.hasContinuation).sort((a, b) => a.firstStart - b.firstStart)) {
-            let lane = contEnds.findIndex((end) => end <= t.firstStart);
-            if (lane < 0) lane = contEnds.length;
-            if (lane >= 3) lane = 2;
-            contEnds[lane] = t.lastEnd;
+        // Left channels: 6 channel widths symmetric with the right, allocated
+        // by time overlap so nested interruptions each get their own channel.
+        const leftEnds: number[] = [];
+        const leftTasks = tasks.filter((t) => !t.parallel && t.interrupted)
+            .sort((a, b) => a.firstStart - b.firstStart);
+        for (const t of leftTasks) {
+            let lane = leftEnds.findIndex((end) => end <= t.firstStart);
+            if (lane < 0) lane = leftEnds.length;
+            if (lane >= MAX_PARALLEL_WATCHES) lane = MAX_PARALLEL_WATCHES - 1;
+            leftEnds[lane] = t.lastEnd;
             t.contLane = lane;
         }
 
@@ -853,24 +855,33 @@ export class FakeTimeView extends ItemView {
             .filter((block) => this.isIgnoredShortBlock(block, settings))
             .map((block) => ({ block, interval: intervalOf(block) }))
             .filter((item): item is Item => item.interval !== null);
-        const absorbTasks = tasks;
-        const taskChain = (t: Task): string | undefined => t.blocks.find((b) => b.chainId)?.chainId;
+        // A brief fragment only ever belongs to one of the two tasks immediately
+        // adjacent to it in time (before / after), never to a distant task with
+        // the same chain or title. When both neighbours exist, prefer the one
+        // closer to now (the later task) — these slivers happen when switching
+        // to the next task, so the user is usually ending the older one.
+        const ABSORB_TOL_MS = 120000;
         for (const ig of ignored) {
             const s = ig.interval.start;
             const e = ig.interval.end;
-            // Prefer the temporally adjacent task (main or parallel); chainId
-            // only breaks ties so a brief fragment never becomes a detached
-            // narrow tooth on a distant task with the same chain.
-            let host: Task | undefined;
-            let best = Infinity;
-            for (const t of absorbTasks) {
-                const dist = Math.max(0, t.firstStart - e, s - t.lastEnd);
-                const inside = s >= t.firstStart - 120000 && e <= t.lastEnd + 120000;
-                const chainMatch = !!(ig.block.chainId && taskChain(t) === ig.block.chainId);
-                const score = (inside ? 0 : dist) + (chainMatch ? 0 : 1);
-                if (score < best && dist <= 120000) { best = score; host = t; }
+            let prev: Task | undefined;
+            let prevGap = Infinity;
+            let next: Task | undefined;
+            let nextGap = Infinity;
+            for (const t of tasks) {
+                for (const iv of t.intervals) {
+                    const beforeGap = s - iv.end;
+                    if (beforeGap >= -1000 && beforeGap < prevGap) { prevGap = beforeGap; prev = t; }
+                    const afterGap = iv.start - e;
+                    if (afterGap >= -1000 && afterGap < nextGap) { nextGap = afterGap; next = t; }
+                }
             }
-            if (host) host.intervals.push({ start: s, end: e, status: ig.block.status });
+            // For past fragments the later neighbour is closer to now.
+            const host = next ?? prev;
+            if (host && Math.min(...host.intervals.map((iv) =>
+                Math.max(0, iv.start - e, s - iv.end))) <= ABSORB_TOL_MS) {
+                host.intervals.push({ start: s, end: e, status: ig.block.status });
+            }
         }
         for (const t of tasks) {
             t.intervals = mergeIntervals(t.intervals, 1000);
@@ -903,7 +914,7 @@ export class FakeTimeView extends ItemView {
 
         // ---- Geometry (in .ft-tower pixel space) ----
         const totalWidth = tower.clientWidth || 600;
-        const { CH, BASE_L, BASE_R, chL, MAX_LANE, LANE_CH } = geometry;
+        const { BASE_L, BASE_R, chL, MAX_LANE, LANE_CH } = geometry;
         const baseWidth = BASE_R - BASE_L;
         // updateLive re-renders this layer with a fresh geometry; keep daily
         // visual bricks in sync so they never end up wider than task blocks.
@@ -934,7 +945,7 @@ export class FakeTimeView extends ItemView {
             const hasLeft = !task.parallel && task.interrupted;
             const hasRight = task.parallel;
             if (hasLeft) {
-                const contChL = chL - task.contLane * CH;
+                const contChL = chL - task.contLane * LANE_CH;
                 d.push(`M ${contChL} ${yTop}`, `V ${yBot}`, `H ${BASE_L}`);
                 for (const s of segs) {
                     d.push(`V ${Math.round(yOf(s.start))}`, `H ${BASE_R}`, `V ${Math.round(yOf(s.end))}`, `H ${BASE_L}`);
@@ -976,7 +987,7 @@ export class FakeTimeView extends ItemView {
             path.setAttribute('class', 'ft-task-shape');
             // Break and daily time share the 0.3 neutral weight; render them at
             // the same 42% strength as the daily visual bricks (not solid).
-            path.setAttribute('fill', filled(task.color, task.solid && !task.rest));
+            path.setAttribute('fill', filled(task.color, task.solid && !task.rest, task.rest));
             path.dataset.task = task.key;
             const rep = task.blocks.find((b) => b.status === 'current')
                 ?? task.blocks.find((b) => b.status === 'planned')
@@ -1190,19 +1201,6 @@ export class FakeTimeView extends ItemView {
 
                 const overtime = currentCard.createDiv({ cls: 'ft-overtime-actions' });
                 if (current.overtimeSec > 0) overtime.addClass('is-visible');
-                const nextAuto = settings.autoStartNext && schedule.planned.length > 0;
-                const fastComplete = overtime.createEl('button', {
-                    cls: 'ft-mini-btn ft-overtime-complete',
-                    text: nextAuto
-                        ? (current.block.kind === 'focus' ? tt('Complete and start next') : tt('End break and start next'))
-                        : tt('Complete current'),
-                });
-                fastComplete.addEventListener('click', () => { void this.plugin.completeCurrent(); });
-                const extendBtn = overtime.createEl('button', {
-                    cls: 'ft-mini-btn ft-overtime-extend',
-                    text: ttf('Give {count} more min', { count: 5 }),
-                });
-                extendBtn.addEventListener('click', () => { void this.plugin.extendCurrent(5 * 60); });
                 if (current.block.kind === 'focus') {
                     const planBtn = overtime.createEl('button', {
                         cls: 'ft-mini-btn ft-overtime-plan',
@@ -1835,11 +1833,13 @@ export class FakeTimeView extends ItemView {
             });
         }
 
-        menu.addItem((item) => {
-            item.setTitle(hasCurrent ? tt('Start now (interrupt current)') : tt('Add and start now'));
-            item.setIcon('play');
-            item.onClick(() => { void getPoolId().then((id) => { if (id) void this.plugin.startPoolBlock(id); }); });
-        });
+        if (canInterruptFocus(state, quadrant)) {
+            menu.addItem((item) => {
+                item.setTitle(hasCurrent ? tt('Start now (interrupt current)') : tt('Add and start now'));
+                item.setIcon('play');
+                item.onClick(() => { void getPoolId().then((id) => { if (id) void this.plugin.startPoolBlock(id); }); });
+            });
+        }
 
         menu.showAtMouseEvent(event);
     }
@@ -1976,6 +1976,7 @@ export class FakeTimeView extends ItemView {
             text: tt('Start now'),
             attr: { 'data-tip': tt('Start now (pauses current; its remainder goes first on the tower)') },
         });
+        startBtn.disabled = !canInterruptFocus(this.plugin.state, block.quadrant);
         startBtn.addEventListener('click', (event) => {
             event.stopPropagation();
             void this.plugin.startPoolBlock(block.id);
@@ -1993,7 +1994,7 @@ export class FakeTimeView extends ItemView {
         this.iconButton(actions, 'ft-pool-edit', 'pencil', tt('Edit'), () => {
             new AddBlockModal(this.app, this.plugin, { mode: 'edit-pool', targetId: block.id }).open();
         });
-        if (block.quadrant === 'q2' || block.quadrant === 'q3') {
+        if (block.quadrant === 'q1' || block.quadrant === 'q3') {
             const eligible = canAddParallelWatch(this.plugin.state, block.quadrant);
             const parallelBtn = this.iconButton(
                 actions,
@@ -2045,7 +2046,9 @@ export class FakeTimeView extends ItemView {
         const suffixes = new Map<string, string>();
         for (const ids of grouped.values()) {
             ids.forEach((id, index) => {
-                suffixes.set(id, ids.length > 1 ? toChineseNumeral(index + 1) : '');
+                const watch = (this.plugin.state.parallel ?? []).find((w) => w.id === id);
+                const alreadyNumbered = !!watch && /[一二三四五六七八九十百零]+$/.test(watch.title);
+                suffixes.set(id, ids.length > 1 && !alreadyNumbered ? toChineseNumeral(index + 1) : '');
             });
         }
         return suffixes;
@@ -2675,9 +2678,10 @@ export class FakeTimeView extends ItemView {
             });
 
             const actions = el.createDiv({ cls: 'ft-block-actions' });
-            this.iconButton(actions, 'ft-block-start', 'play', tt('Start (pauses current; its remainder goes first on the tower)'), () => {
+            const startBtn = this.iconButton(actions, 'ft-block-start', 'play', tt('Start (pauses current; its remainder goes first on the tower)'), () => {
                 void this.plugin.startTowerBlock(block.id);
             });
+            startBtn.disabled = !canInterruptFocus(this.plugin.state, block.quadrant);
             this.iconButton(actions, 'ft-block-edit', 'pencil', isBreak ? tt('Break duration') : tt('Edit'), () => {
                 if (isBreak) new EditBreakModal(this.app, this.plugin, block.id).open();
                 else new AddBlockModal(this.app, this.plugin, { mode: 'edit-planned', targetId: block.id }).open();
@@ -2970,9 +2974,10 @@ export class FakeTimeView extends ItemView {
                 });
             }
             if (block.status === 'planned') {
-                this.iconButton(actions, 'ft-detail-start', 'play', tt('Start'), () => {
+                const detailStart = this.iconButton(actions, 'ft-detail-start', 'play', tt('Start'), () => {
                     void this.plugin.startTowerBlock(block.id);
                 });
+                detailStart.disabled = !canInterruptFocus(this.plugin.state, block.quadrant);
                 this.iconButton(actions, 'ft-detail-edit', 'pencil', isBreak ? tt('Break duration') : tt('Edit'), () => {
                     if (isBreak) new EditBreakModal(this.app, this.plugin, block.id).open();
                     else new AddBlockModal(this.app, this.plugin, { mode: 'edit-planned', targetId: block.id }).open();

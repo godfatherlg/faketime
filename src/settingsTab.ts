@@ -166,7 +166,7 @@ export class FakeTimeSettingTab extends PluginSettingTab {
                         const band = TASK_WEIGHT_BANDS[quadrant];
                         return {
                             name: quadrantLabel(quadrant),
-                            desc: ttf('Default weight {weight} (allowed range {min}–{max}). Used as the default for new cards in this quadrant; each card can override its own weight and move between quadrants.', {
+                            desc: ttf('Default weight {weight} (allowed range {min}–{max}). Used as the default for new cards in this quadrant; each card may override its weight within this range.', {
                                 weight: band.default.toFixed(2),
                                 min: band.min.toFixed(2),
                                 max: band.max.toFixed(2),
@@ -185,7 +185,11 @@ export class FakeTimeSettingTab extends PluginSettingTab {
                                         }
                                         const num = Number(text.inputEl.value);
                                         if (!Number.isFinite(num) || num < band.min - 1e-9 || num > band.max + 1e-9) {
-                                            new Notice(tt('Weight must be between 0 and 1'));
+                                            new Notice(ttf('Weight for {quadrant} must be between {min} and {max}', {
+                                                quadrant: quadrantLabel(quadrant),
+                                                min: band.min.toFixed(2),
+                                                max: band.max.toFixed(2),
+                                            }));
                                             text.inputEl.value = String(this.plugin.settings.scores[quadrant]);
                                             return;
                                         }
@@ -201,8 +205,8 @@ export class FakeTimeSettingTab extends PluginSettingTab {
                     }),
                     {
                         name: tt('Daily (fifth) weight'),
-                        desc: tt('Default 0.30 in the reserved band 0.21–0.40. Used only for the daily score and standard target; Daily never enters the task color blend.'),
-                        control: { type: 'number', key: 'dailyScore', min: 0.21, max: 0.4, step: 0.01 },
+                        desc: tt('Default 0.30 in the reserved band 0.20–0.40. Used only for the daily score and standard target; Daily never enters the task color blend.'),
+                        control: { type: 'number', key: 'dailyScore', min: 0.2, max: 0.4, step: 0.01 },
                     },
                 ],
             },
