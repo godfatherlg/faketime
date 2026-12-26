@@ -1,22 +1,37 @@
 import { QUADRANTS, type PoolBlock, type Quadrant, type Settings, type TowerBlock } from './types';
 
 /**
- * ColorBrewer sequential ramps, trimmed to the 5 identifiable middle stops so
- * weight 0 is never near-white and weight 1 is never near-black under alpha fill.
- * Weight moves smoothly along each quadrant's own hue family in OKLab.
+ * One globally ordered ColorBrewer positivity spectrum for task blocks.
+ * Every quadrant occupies its own contiguous segment (Blues → Greys →
+ * Purples/PuRd → Oranges → Reds), ordered by `blockPositivity`, so at every
+ * shared weight boundary the higher quadrant's lowest shade is strictly at
+ * least as positive as the lower quadrant's highest shade.
  */
-export const COLORBREWER_RAMPS: Record<Quadrant, readonly string[]> = {
-    q1: ['#fc9272', '#fb6a4a', '#ef3b2c', '#cb181d', '#a50f15'],
-    q2: ['#fdae6b', '#fd8d3c', '#f16913', '#d94801', '#a63603'],
-    q3: ['#bcbddc', '#9e9ac8', '#807dba', '#6a51a3', '#54278f'],
-    q4: ['#9ecae1', '#6baed6', '#4292c6', '#2171b5', '#08519c'],
-};
+export const GLOBAL_POSITIVITY_STOPS: ReadonlyArray<{ pos: number; hex: string }> = [
+    { pos: -0.30, hex: '#08519c' }, // Q4 weight 0.00
+    { pos: -0.10, hex: '#9ecae1' }, // Q4 weight 0.20
+    { pos: 0.02, hex: '#d9d9d9' },  // Daily 0.30 (neutral gray-white)
+    { pos: 0.14, hex: '#d4b9da' },  // Q3 weight 0.40
+    { pos: 0.34, hex: '#c994c7' },  // Q3 weight 0.60
+    { pos: 0.36, hex: '#fdd0a2' },  // Q2 weight 0.60
+    { pos: 0.56, hex: '#f16913' },  // Q2 weight 0.80
+    { pos: 0.58, hex: '#fc9272' },  // Q1 weight 0.80
+    { pos: 0.78, hex: '#a50f15' },  // Q1 weight 1.00
+];
+
+/** Small positive nudge so higher quadrants win shared weight boundaries. */
+export const POSITIVITY_EPS = 0.02;
+const POSITIVITY_RANK: Record<Quadrant, number> = { q1: 4, q2: 3, q3: 2, q4: 0 };
+
+export function blockPositivity(quadrant: Quadrant, weight: number, daily = DEFAULT_DAILY_SCORE): number {
+    return weight - daily + POSITIVITY_EPS * POSITIVITY_RANK[quadrant];
+}
 
 export const DEFAULT_COLORS: Record<Quadrant, string> = {
     q1: '#a50f15',
-    q2: '#a63603',
-    q3: '#54278f',
-    q4: '#08519c',
+    q2: '#f16913',
+    q3: '#c994c7',
+    q4: '#9ecae1',
 };
 
 /** ColorBrewer RdBu diverging ramp in [0, 1], neutral 0.3 pinned to DAILY_COLOR at 0.5. */
@@ -116,10 +131,10 @@ export function effectiveBlockWeight(
     return defaultWeightFor(settings, quadrant);
 }
 
-/** Sample a linear OKLab stop list at `t` in [0, 1] (smooth, no hue jumps). */
-export function sampleStopsOklab(stops: ReadonlyArray<{ pos: number; hex: string }>, t: number): string {
+/** Sample an ordered OKLab stop list at `pos` (clamped to the stops' range). */
+export function sampleStopsOklab(stops: ReadonlyArray<{ pos: number; hex: string }>, pos: number): string {
     if (stops.length === 0) return DAILY_COLOR;
-    const clamped = Math.max(0, Math.min(1, t));
+    const clamped = Math.max(stops[0].pos, Math.min(stops[stops.length - 1].pos, pos));
     let lower = stops[0];
     let upper = stops[stops.length - 1];
     for (let i = 1; i < stops.length; i++) {
@@ -139,19 +154,21 @@ export function sampleStopsOklab(stops: ReadonlyArray<{ pos: number; hex: string
 }
 
 /**
- * ColorBrewer sequential ramp for the quadrant: weight is normalized within
- * its band and mapped linearly along that quadrant's 9-stop palette in OKLab.
- * A user-customized quadrant color pulls the ramp toward that hue.
+ * Global ColorBrewer positivity spectrum: the block's shade comes from its
+ * global positivity (weight − daily + small quadrant nudge), so within a band
+ * color changes smoothly with weight and at shared boundaries the higher
+ * quadrant is always strictly at least as positive as the lower one.
+ * A user-customized quadrant color pulls the resulting shade toward that hue.
  */
-export function weightTintColor(baseColor: string, weight: number, quadrant?: Quadrant): string {
-    if (quadrant && COLORBREWER_RAMPS[quadrant]) {
+export function weightTintColor(baseColor: string, weight: number, quadrant?: Quadrant, daily = DEFAULT_DAILY_SCORE): string {
+    if (quadrant) {
         const band = TASK_WEIGHT_BANDS[quadrant];
-        const local = Math.min(1, Math.max(0, ((Number.isFinite(weight) ? weight : band.default) - band.min) / (band.max - band.min)));
-        const ramp = COLORBREWER_RAMPS[quadrant];
-        const stops = ramp.map((hex, i) => ({ pos: i / (ramp.length - 1), hex }));
-        const sampled = sampleStopsOklab(stops, local);
+        const w = Number.isFinite(weight) ? weight : band.default;
+        const pos = blockPositivity(quadrant, Math.min(band.max, Math.max(band.min, w)), daily);
+        const sampled = sampleStopsOklab(GLOBAL_POSITIVITY_STOPS, pos);
         const custom = /^#?([0-9a-f]{6})$/i.exec(baseColor);
         if (custom && baseColor.toLowerCase() !== DEFAULT_COLORS[quadrant].toLowerCase()) {
+            const local = Math.min(1, Math.max(0, (w - band.min) / (band.max - band.min)));
             const customLab = rgbToOklab(parseHexColor(baseColor) ?? [217, 217, 217]);
             const sampledLab = rgbToOklab(parseHexColor(sampled) ?? [217, 217, 217]);
             const mix = 0.35 + 0.45 * local;
@@ -163,8 +180,7 @@ export function weightTintColor(baseColor: string, weight: number, quadrant?: Qu
         }
         return sampled;
     }
-    const stops = COLORBREWER_RAMPS.q1.map((hex, i) => ({ pos: i / 8, hex }));
-    return sampleStopsOklab(stops, Math.min(1, Math.max(0, Number.isFinite(weight) ? weight : 0)));
+    return sampleStopsOklab(GLOBAL_POSITIVITY_STOPS, Math.min(1, Math.max(0, Number.isFinite(weight) ? weight : 0)));
 }
 
 const pad2 = (value: number): string => String(value).padStart(2, '0');

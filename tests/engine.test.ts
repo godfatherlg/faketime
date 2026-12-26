@@ -63,7 +63,7 @@ import {
 } from '../src/engine';
 import { createDefaultSettings, isBackupData, normalizePluginData, normalizeSettings, normalizeState } from '../src/storage';
 import type { DayBar } from '../src/engine';
-import { COLORBREWER_RAMPS, DAY_MIX_STOPS, DEFAULT_COLORS, TASK_WEIGHT_BANDS, computeSchedule, contrastTextColor, doneShadowRatio, effectiveBlockWeight, formatDayLabel, formatShortDuration, formatClock, isTaskWeight, mixDayColor, percentageBreakdown, sampleStopsOklab, standardTargetScore, summarizeDoneBlocks, weightInQuadrantBand, weightToQuadrant } from '../src/timing';
+import { DAY_MIX_STOPS, DEFAULT_COLORS, GLOBAL_POSITIVITY_STOPS, TASK_WEIGHT_BANDS, blockPositivity, computeSchedule, contrastTextColor, doneShadowRatio, effectiveBlockWeight, formatDayLabel, formatShortDuration, formatClock, isTaskWeight, mixDayColor, percentageBreakdown, sampleStopsOklab, standardTargetScore, summarizeDoneBlocks, weightInQuadrantBand, weightToQuadrant } from '../src/timing';
 import { exportStateToMarkdown } from '../src/exportHook';
 import { buildDayJournalSection, JOURNAL_END, JOURNAL_START, upsertManagedSection } from '../src/journal';
 import type { DayRecord, Quadrant, TowerBlock } from '../src/types';
@@ -1794,25 +1794,30 @@ describe('five-band weights, daily color exclusion and same-source sync', () => 
         expect(paused.plannedRemainder).toBeNull();
     });
 
-    it('samples each quadrant ColorBrewer band smoothly and monotonically by weight', () => {
-        const lum = (hex: string) => {
-            const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
-            return 0.2126 * r + 0.7152 * g + 0.0722 * b;
-        };
+    it('orders colors on one global positivity spectrum with higher quadrants winning boundaries', () => {
+        const colorAt = (q: Quadrant, w: number) => weightTintColor(DEFAULT_COLORS[q], w, q);
         for (const q of ['q1', 'q2', 'q3', 'q4'] as const) {
             const band = TASK_WEIGHT_BANDS[q];
-            let prev = Infinity;
-            const last = COLORBREWER_RAMPS[q].length - 1;
-            for (let i = 0; i <= last; i++) {
-                const w = band.min + (band.max - band.min) * (i / last);
-                const l = lum(weightTintColor(DEFAULT_COLORS[q], w, q));
-                expect(l).toBeLessThan(prev); // higher weight → deeper along the ramp
-                prev = l;
+            let prev = -Infinity;
+            for (let i = 0; i <= 10; i++) {
+                const w = band.min + (band.max - band.min) * (i / 10);
+                const pos = blockPositivity(q, w);
+                expect(pos).toBeGreaterThan(prev);
+                prev = pos;
             }
-            expect(weightTintColor(DEFAULT_COLORS[q], band.min, q)).toBe(COLORBREWER_RAMPS[q][0]);
-            expect(weightTintColor(DEFAULT_COLORS[q], band.max, q)).toBe(COLORBREWER_RAMPS[q][last]);
+            expect(colorAt(q, band.min)).toBe(sampleStopsOklab(GLOBAL_POSITIVITY_STOPS, blockPositivity(q, band.min)));
+            expect(colorAt(q, band.max)).toBe(DEFAULT_COLORS[q]);
         }
-        expect(weightTintColor(DEFAULT_COLORS.q1, 1, 'q1')).not.toBe(weightTintColor(DEFAULT_COLORS.q2, 1, 'q2'));
+        for (const [upper, lower] of [['q1', 'q2'], ['q2', 'q3'], ['q3', 'q4']] as const) {
+            expect(blockPositivity(upper, TASK_WEIGHT_BANDS[upper].min))
+                .toBeGreaterThan(blockPositivity(lower, TASK_WEIGHT_BANDS[lower].max));
+        }
+        expect(colorAt('q1', 0.8)).toBe('#fc9272');
+        expect(colorAt('q2', 0.8)).toBe('#f16913');
+        expect(colorAt('q2', 0.6)).toBe('#fdd0a2');
+        expect(colorAt('q3', 0.6)).toBe('#c994c7');
+        expect(colorAt('q3', 0.4)).toBe('#d4b9da');
+        expect(colorAt('q4', 0.2)).toBe('#9ecae1');
     });
 
     it('gates focus switching by quadrant band and keeps pause from inserting lower bands', () => {

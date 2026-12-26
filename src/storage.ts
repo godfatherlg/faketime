@@ -186,7 +186,15 @@ export function normalizeSettings(raw: unknown): Settings {
         || (rawColors.q1 === '#67000d'
             && rawColors.q2 === '#7f2704'
             && rawColors.q3 === '#3f007d'
-            && rawColors.q4 === '#08306b');
+            && rawColors.q4 === '#08306b')
+        || (rawColors.q1 === '#a50f15'
+            && rawColors.q2 === '#a63603'
+            && rawColors.q3 === '#54278f'
+            && rawColors.q4 === '#08519c')
+        || (rawColors.q1 === '#a50f15'
+            && rawColors.q2 === '#f16913'
+            && rawColors.q3 === '#c994c7'
+            && rawColors.q4 === '#08519c');
     const legacyOldDefault = raw.dailyScore === undefined
         && rawScores.q1 === 1.0
         && rawScores.q2 === 0.9

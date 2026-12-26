@@ -589,6 +589,30 @@ export class FakeTimeView extends ItemView {
         return { CH, BASE_L, BASE_R, chL: BASE_L - LANE_CH, MAX_LANE, LANE_CH };
     }
 
+    /** Visible block intervals plus short fragments absorbed into a nearby visible task. */
+    private visibleOccupiedIntervals(schedule: Schedule, settings: Settings): Array<[number, number]> {
+        const visible: Array<{ start: number; end: number }> = [];
+        const ignored: Array<{ start: number; end: number }> = [];
+        for (const block of this.plugin.state.tower) {
+            const t = schedule.timings[block.id];
+            const start = block.status === 'done' && block.startedAt !== undefined ? block.startedAt : t?.start;
+            const end = block.status === 'done' && block.endedAt !== undefined ? block.endedAt : t?.end;
+            if (start === undefined || end === undefined || end <= start) continue;
+            if (this.isIgnoredShortBlock(block, settings)) ignored.push({ start, end });
+            else visible.push({ start, end });
+        }
+        const ABSORB_TOL_MS = 120000;
+        for (const ig of ignored) {
+            const near = (iv: { start: number; end: number }): number => {
+                if (iv.start >= ig.end) return iv.start - ig.end;
+                if (iv.end <= ig.start) return ig.start - iv.end;
+                return 0;
+            };
+            if (visible.some((iv) => near(iv) <= ABSORB_TOL_MS)) visible.push(ig);
+        }
+        return visible.map((iv): [number, number] => [iv.start, iv.end]).sort((a, b) => a[0] - b[0]);
+    }
+
     /**
      * Render unrecorded ("daily") stretches as visual-only bricks in the same
      * shape as task blocks, using the 0.3 gray-green rest color. Never stored in
@@ -602,16 +626,11 @@ export class FakeTimeView extends ItemView {
         topMs: number,
         g: ReturnType<FakeTimeView['towerGeometry']>,
     ): void {
-        // Cover every recorded block, including short ones filtered out of the
-        // visible tower, so filtered fragments never punch hairline gaps.
-        const intervals: Array<[number, number]> = [];
-        for (const block of this.plugin.state.tower) {
-            const t = schedule.timings[block.id];
-            const start = block.status === 'done' && block.startedAt !== undefined ? block.startedAt : t?.start;
-            const end = block.status === 'done' && block.endedAt !== undefined ? block.endedAt : t?.end;
-            if (start !== undefined && end !== undefined && end > start) intervals.push([start, end]);
-        }
-        intervals.sort((a, b) => a[0] - b[0]);
+        // Use the same occupied intervals as the chain renderer: standalone
+        // short blocks below minRecordMin are daily time (no white hole), while
+        // short fragments absorbed into a nearby visible task stay occupied so
+        // daily bricks never cover that task's band.
+        const intervals = this.visibleOccupiedIntervals(schedule, settings);
         // Any gap within minRecordMin counts as an accidental/temporary change
         // and is absorbed into the adjacent block, matching the task-chain rule.
         const gapFillMs = Math.max(60_000, (settings.minRecordMin || 2) * 60_000);
@@ -671,7 +690,7 @@ export class FakeTimeView extends ItemView {
             });
         }
 
-        type Iv = { start: number; end: number; status: TowerBlock['status'] };
+        type Iv = { start: number; end: number; status: TowerBlock['status']; ignored?: boolean };
         const intervalOf = (block: TowerBlock): Iv | null => {
             if (block.status === 'done' && block.startedAt !== undefined && block.endedAt !== undefined) {
                 return { start: block.startedAt, end: block.endedAt, status: block.status };
@@ -791,11 +810,22 @@ export class FakeTimeView extends ItemView {
             // A paused task with a planned remainder keeps a continuation channel
             // linking its done segment up to the remaining planned work.
             const past = task.intervals.filter((iv) => iv.status !== 'planned' && iv.start < this.timelineNowMs);
+            const pastVisible = past.filter((iv) => !iv.ignored).sort((a, b) => a.start - b.start);
             const pastEnd = past.length > 0 ? Math.max(...past.map((iv) => iv.end)) : task.firstStart;
-            task.hasContinuation = past.length > 0 && task.intervals.some((iv) => iv.status === 'planned');
+            task.hasContinuation = pastVisible.length > 0 && task.intervals.some((iv) => iv.status === 'planned');
             task.rest = task.blocks.every((b) => b.kind !== 'focus' || b.daily === true);
             const others = items.filter((it) => !task.blocks.some((b) => b.id === it.block.id));
-            task.interrupted = task.hasContinuation || past.length > 1 || others.some((it) =>
+            // Same-chain segments only a short gap apart (e.g. a done block
+            // followed immediately by its running continuation) are one run,
+            // not an interruption; ignored narrow fragments never count either.
+            const joinTolMs = Math.max(60_000, (settings.minRecordMin || 2) * 60_000);
+            let pastRuns = 0;
+            let runEnd = -Infinity;
+            for (const iv of pastVisible) {
+                if (iv.start > runEnd + joinTolMs) pastRuns++;
+                runEnd = Math.max(runEnd, iv.end);
+            }
+            task.interrupted = task.hasContinuation || pastRuns > 1 || others.some((it) =>
                 it.interval.start >= task.firstStart - 1000 && it.interval.end <= pastEnd + 1000);
         }
         // Parallel lanes: honour each watch's fixed lane (assigned when created,
@@ -857,9 +887,10 @@ export class FakeTimeView extends ItemView {
             .filter((item): item is Item => item.interval !== null);
         // A brief fragment only ever belongs to one of the two tasks immediately
         // adjacent to it in time (before / after), never to a distant task with
-        // the same chain or title. When both neighbours exist, prefer the one
-        // closer to now (the later task) — these slivers happen when switching
-        // to the next task, so the user is usually ending the older one.
+        // the same chain or title. When both neighbours exist, prefer the earlier
+        // one so a newly started task never appears to have extra time prepended
+        // at its beginning; fall back to the later neighbour when no earlier task
+        // is within tolerance.
         const ABSORB_TOL_MS = 120000;
         for (const ig of ignored) {
             const s = ig.interval.start;
@@ -876,11 +907,12 @@ export class FakeTimeView extends ItemView {
                     if (afterGap >= -1000 && afterGap < nextGap) { nextGap = afterGap; next = t; }
                 }
             }
-            // For past fragments the later neighbour is closer to now.
-            const host = next ?? prev;
+            // Prefer the earlier neighbour; only fall back to the later one
+            // when there is no earlier task within ABSORB_TOL_MS.
+            const host = prev && prevGap <= ABSORB_TOL_MS ? prev : next;
             if (host && Math.min(...host.intervals.map((iv) =>
                 Math.max(0, iv.start - e, s - iv.end))) <= ABSORB_TOL_MS) {
-                host.intervals.push({ start: s, end: e, status: ig.block.status });
+                host.intervals.push({ start: s, end: e, status: ig.block.status, ignored: true });
             }
         }
         for (const t of tasks) {
