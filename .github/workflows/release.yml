@@ -40,10 +40,10 @@ jobs:
       - name: Find release notes
         id: notes
         run: |
-          if [ -f RELEASE_NOTES.md ] && [ -f RELEASE_NOTES.zh-CN.md ]; then
-            { cat RELEASE_NOTES.md; printf '\n\n---\n\n## 中文说明（Chinese）\n'; tail -n +2 RELEASE_NOTES.zh-CN.md; } > release-body.md
-            echo "file=release-body.md" >> "$GITHUB_OUTPUT"
-          elif [ -f RELEASE_NOTES.md ]; then
+          # RELEASE_NOTES.md is already bilingual (## 中文 + ## English).
+          # RELEASE_NOTES.zh-CN.md is the Chinese-only copy for the plugin UI
+          # and must not be appended again to the release body.
+          if [ -f RELEASE_NOTES.md ]; then
             echo "file=RELEASE_NOTES.md" >> "$GITHUB_OUTPUT"
           fi
 
