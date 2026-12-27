@@ -518,6 +518,30 @@ export function standardTargetScore(settings: Settings): number {
     return hours * 60 * q2 + Math.max(0, 24 - hours) * 60 * dailyWeight;
 }
 
+/**
+ * Weight needed on one single task filling all remaining minutes until midnight
+ * to reach the 24h standard target: (target − score) / remainingMinutes.
+ * Returns null when no time remains today, and 0 when the target is already met.
+ */
+export function requiredWeightToTarget(score: number, target: number, elapsedSec: number): number | null {
+    const remainingMin = (86400 - Math.max(0, Math.min(86400, elapsedSec))) / 60;
+    if (remainingMin <= 0) return null;
+    return Math.max(0, (target - score) / remainingMin);
+}
+
+/**
+ * Color of the required weight itself on the same global positivity spectrum
+ * as tower blocks, so the right end of the target bar directly shows what
+ * weight remaining work would need. Values above 1.0 saturate to the deepest
+ * red (unreachable today).
+ */
+export function requiredWeightColor(requiredWeight: number, settings: Settings): string | null {
+    if (!Number.isFinite(requiredWeight)) return null;
+    const daily = settings.dailyScore ?? DEFAULT_DAILY_SCORE;
+    const pos = Math.min(1, Math.max(0, requiredWeight - daily + 0.02));
+    return sampleStopsOklab(GLOBAL_POSITIVITY_STOPS, pos);
+}
+
 export interface OvertimeDurationInfo {
     plannedSec: number;
     elapsedSec: number;

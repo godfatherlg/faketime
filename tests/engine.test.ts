@@ -63,7 +63,7 @@ import {
 } from '../src/engine';
 import { createDefaultSettings, isBackupData, normalizePluginData, normalizeSettings, normalizeState } from '../src/storage';
 import type { DayBar } from '../src/engine';
-import { DAY_MIX_STOPS, DEFAULT_COLORS, GLOBAL_POSITIVITY_STOPS, TASK_WEIGHT_BANDS, blockPositivity, computeSchedule, contrastTextColor, doneShadowRatio, effectiveBlockWeight, formatDayLabel, formatShortDuration, formatClock, isTaskWeight, mixDayColor, percentageBreakdown, sampleStopsOklab, standardTargetScore, summarizeDoneBlocks, weightInQuadrantBand, weightToQuadrant } from '../src/timing';
+import { DAY_MIX_STOPS, DEFAULT_COLORS, GLOBAL_POSITIVITY_STOPS, TASK_WEIGHT_BANDS, blockPositivity, computeSchedule, contrastTextColor, doneShadowRatio, effectiveBlockWeight, formatDayLabel, formatShortDuration, formatClock, isTaskWeight, mixDayColor, percentageBreakdown, requiredWeightColor, requiredWeightToTarget, sampleStopsOklab, standardTargetScore, summarizeDoneBlocks, weightInQuadrantBand, weightToQuadrant } from '../src/timing';
 import { exportStateToMarkdown } from '../src/exportHook';
 import { buildDayJournalSection, JOURNAL_END, JOURNAL_START, upsertManagedSection } from '../src/journal';
 import type { DayRecord, Quadrant, TowerBlock } from '../src/types';
@@ -564,6 +564,27 @@ describe('standard height', () => {
         expect(standardTargetScore(settings)).toBeCloseTo(4 * 60 * 1 + 20 * 60 * 0.3);
         settings.scores.q1 = 0;
         expect(standardTargetScore(settings)).toBeCloseTo(4 * 60 * 1 + 20 * 60 * 0.3);
+    });
+
+    it('computes the required weight for one task filling all remaining time to midnight', () => {
+        const target = standardTargetScore(createDefaultSettings()); // 624
+        // At 21:00: 180 min left, 450 points earned → (624-450)/180 = 0.9667
+        expect(requiredWeightToTarget(450, target, 21 * 3600)).toBeCloseTo((624 - 450) / 180);
+        expect(requiredWeightToTarget(700, target, 21 * 3600)).toBe(0);
+        expect(requiredWeightToTarget(0, target, 86400)).toBeNull();
+        expect(requiredWeightToTarget(0, target, 23 * 3600 + 30 * 60)).toBeCloseTo(624 / 30);
+    });
+
+    it('maps the target bar right color directly from the required weight', () => {
+        const settings = createDefaultSettings();
+        const target = standardTargetScore(settings);
+        const elapsed = 21 * 3600;
+        const required = requiredWeightToTarget(450, target, elapsed)!;
+        expect(requiredWeightColor(required, settings)).toMatch(/^#[0-9a-f]{6}$/i);
+        // Impossible targets (> 1.0) saturate to the deepest red, not a pale shade.
+        expect(requiredWeightColor(1.12, settings)).toBe('#a50f15');
+        expect(requiredWeightColor(0.3, settings)).toBe('#d9d9d9');
+        expect(requiredWeightColor(Number.NaN, settings)).toBeNull();
     });
 });
 

@@ -953,6 +953,26 @@
     pointer-events: none;
     cursor: default;
     z-index: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+
+.ft-daily-pill {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 0.72em;
+    font-weight: 600;
+    line-height: 1.4;
+    padding: 1px 6px;
+    border-radius: 5px;
+    background: rgba(255, 255, 255, 0.55);
+    border: 1px solid rgba(0, 0, 0, 0.12);
+    color: var(--text-normal);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+    pointer-events: none;
 }
 
 .ft-tower-body {
@@ -1060,7 +1080,11 @@
     right: var(--ft-col-right, auto);
     width: var(--ft-col-width, auto);
     box-sizing: border-box;
-    padding: 4px 8px;
+    /* Fixed normal font size; only shrinks per block when its content would
+       clip or overlap (--ft-fit set by fitTowerText). Height-based hiding
+       rules (is-compact / is-tiny / is-slab) stay unchanged. */
+    font-size: calc(14px * var(--ft-fit, 1));
+    padding: calc(4px * var(--ft-fit, 1)) calc(8px * var(--ft-fit, 1));
     border: none;
     border-radius: 0;
     background: transparent;
@@ -1129,9 +1153,10 @@
 }
 
 .ft-block-row {
+    position: relative;
     display: flex;
     align-items: center;
-    justify-content: space-between;
+    justify-content: flex-start;
     gap: 8px;
 }
 
@@ -1140,7 +1165,7 @@
     align-items: center;
     gap: 4px;
     min-width: 0;
-    flex: 1;
+    flex: 0 1 auto;
 }
 
 .ft-block-title {
@@ -1152,10 +1177,14 @@
 }
 
 .ft-block-badge {
+    position: relative;
+    z-index: 1;
     display: flex;
     align-items: center;
+    justify-content: center;
     gap: 6px;
     flex-shrink: 0;
+    max-width: 100%;
     font-size: 0.72em;
     opacity: 0.88;
     font-variant-numeric: tabular-nums;
@@ -1319,15 +1348,21 @@
     opacity: 0.75;
 }
 
-.ft-mix-bar-label {
-    position: relative;
-    display: block;
-    text-align: center;
+.ft-mix-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-bottom: 6px;
     font-size: 0.7em;
     font-weight: 600;
-    line-height: 16px;
     font-variant-numeric: tabular-nums;
     color: var(--text-normal);
+}
+
+.ft-mix-score,
+.ft-mix-required {
+    flex-shrink: 0;
+    white-space: nowrap;
 }
 
 .ft-drop-planned {
@@ -2590,8 +2625,66 @@
 }
 
 /* Narrow sidebar: parallel watches stack vertically instead of crowding a 3-column grid. */
-@container (max-width: 620px) {
+@container faketime (max-width: 620px) {
     .ft-parallel-chips {
         grid-template-columns: 1fr;
     }
+}
+
+/* All time capsules stay centered in the tower block; the title yields space. */
+.ft-block-meta { text-align: center; }
+
+/* Capsule-first tower layout: fixed standard centered capsule on row 1,
+   title and meta stacked underneath; height tiers hide lower-priority lines. */
+.ft-block {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: flex-start;
+    gap: 0;
+}
+.ft-block-badge {
+    left: auto;
+    transform: none;
+    justify-content: center;
+    max-width: 100%;
+}
+.ft-block-row {
+    width: 100%;
+    justify-content: center;
+}
+.ft-block-title-wrap {
+    flex: 0 1 auto;
+    justify-content: center;
+    max-width: 100%;
+}
+.ft-block-title,
+.ft-block-meta {
+    text-align: center;
+}
+.ft-block.ft-tier-hide .ft-block-badge,
+.ft-block.ft-tier-hide .ft-block-row,
+.ft-block.ft-tier-hide .ft-block-meta,
+.ft-block.ft-tier-capsule .ft-block-row,
+.ft-block.ft-tier-capsule .ft-block-meta,
+.ft-block.ft-tier-title .ft-block-meta {
+    display: none;
+}
+.ft-block.ft-tier-capsule .ft-block-badge {
+    font-size: 0.62em;
+}
+.ft-block.ft-tier-title .ft-block-row,
+.ft-block.ft-tier-title .ft-block-title {
+    display: flex;
+}
+
+/* Text lives outside the color bar so neither score nor required weight is
+   obscured by the bar colors; the bar flexes to the remaining width. */
+.ft-mix-bar {
+    flex: 1 1 24px;
+    min-width: 24px;
+    height: 10px;
+    margin-bottom: 0;
+    border-radius: 99px;
+    overflow: hidden;
 }

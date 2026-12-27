@@ -59,6 +59,7 @@ export function createDefaultSettings(): Settings {
         parallelReminderSound: true,
         dailyScore: DEFAULT_DAILY_SCORE,
         sidebarView: false,
+        sidebarDefaultWidth: 286.5,
         doneColorMode: 'blend',
         timelineWindow: 'active',
         showPlannedTimes: false,
@@ -257,6 +258,7 @@ export function normalizeSettings(raw: unknown): Settings {
                 return weightInBand(rawDaily, DAILY_WEIGHT_BAND) ? rawDaily : DAILY_WEIGHT_BAND.default;
             })(),
         sidebarView: raw.sidebarView === true,
+        sidebarDefaultWidth: clampNumber(raw.sidebarDefaultWidth, defaults.sidebarDefaultWidth, 180, 600),
         doneColorMode: raw.doneColorMode === 'quadrant' ? 'quadrant' : 'blend',
         timelineWindow: raw.timelineWindow === 'full' ? 'full' : 'active',
         showPlannedTimes: raw.showPlannedTimes === true,

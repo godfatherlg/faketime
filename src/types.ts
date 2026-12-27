@@ -206,6 +206,8 @@ export interface Settings {
     dailyScore: number;
     /** Keep a time-tower view in the right sidebar. */
     sidebarView: boolean;
+    /** Default right-sidebar width (px); clicking the timer tab icon toggles to it. */
+    sidebarDefaultWidth: number;
     /** Color of finished tower bricks: daily blend or per-quadrant. */
     doneColorMode: 'blend' | 'quadrant';
     /** Timeline window: around today's activity or full 24 hours. */

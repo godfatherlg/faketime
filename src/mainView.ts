@@ -23,6 +23,8 @@ import {
     formatTimer,
     hexToRgba,
     poolShadow,
+    requiredWeightColor,
+    requiredWeightToTarget,
     standardTargetScore,
     summarizeDoneBlocks,
     effectiveBlockWeight,
@@ -194,6 +196,8 @@ export class FakeTimeView extends ItemView {
     private breakButtonsBound = new WeakSet<HTMLElement>();
     private lastBreakSignature = '';
     private resizeCompact: boolean | null = null;
+    private lastBottomMs = 0;
+    private lastDailyRefreshAt = 0;
 
     private win(): Window {
         return this.contentEl.ownerDocument.defaultView ?? window;
@@ -411,6 +415,7 @@ export class FakeTimeView extends ItemView {
         this.observeLayout(body);
         this.lineFrame = this.win().requestAnimationFrame(() => {
             this.lineFrame = null;
+            this.fitTowerText();
             this.drawTreeLines();
             if (!hadTower) {
                 this.scrollToNow(true);
@@ -589,6 +594,15 @@ export class FakeTimeView extends ItemView {
         return { CH, BASE_L, BASE_R, chL: BASE_L - LANE_CH, MAX_LANE, LANE_CH };
     }
 
+    /** Rebuild daily bricks (heights and duration pills) at the auto-follow cadence. */
+    private refreshDailyBlocksLive(schedule: Schedule, settings: Settings, now: number): void {
+        const tower = this.towerEl;
+        if (!tower) return;
+        for (const el of Array.from(tower.querySelectorAll<HTMLElement>('.ft-daily-visual'))) el.remove();
+        const geometry = this.towerGeometry(tower.clientWidth || 600);
+        this.renderDailyBlocks(tower, schedule, settings, this.lastBottomMs, Math.min(this.timelineTopMs, now), geometry);
+    }
+
     /** Visible block intervals plus short fragments absorbed into a nearby visible task. */
     private visibleOccupiedIntervals(schedule: Schedule, settings: Settings): Array<[number, number]> {
         const visible: Array<{ start: number; end: number }> = [];
@@ -660,6 +674,10 @@ export class FakeTimeView extends ItemView {
                 width: `${g.BASE_R - g.BASE_L}px`,
             });
             seg.setCssProps({ '--ft-block-color': REST_COLOR });
+            // Same height rule as task blocks: tiny slivers (< 22px) carry no text.
+            if (height >= 22) {
+                seg.createSpan({ cls: 'ft-daily-pill', text: formatShortDuration((end - start) / 1000) });
+            }
         }
     }
 
@@ -1510,7 +1528,44 @@ export class FakeTimeView extends ItemView {
         plus.addEventListener('click', () => { void this.plugin.extendCurrent(5 * 60); });
     }
 
-    /** Tidy full-width action strip for the narrow sidebar, below the tower. */
+    /** Score / mixed-color bar / required weight, with all text outside the bar. */
+    private renderMixBar(panel: HTMLElement, settings: Settings, compact: boolean): void {
+        const row = panel.createDiv({ cls: 'ft-mix-row' });
+        const elapsedSec = elapsedDaySec(Date.now());
+        const summary = summarizeDoneBlocks(this.plugin.state.tower, settings, elapsedSec);
+        const standard = standardTargetScore(settings);
+        const required = standard > 0 ? requiredWeightToTarget(summary.score, standard, elapsedSec) : null;
+        const rightColor = required !== null ? requiredWeightColor(required, settings) : null;
+        const weightText = required === null ? '—' : required.toFixed(2);
+        if (!compact) {
+            row.createSpan({
+                cls: 'ft-mix-score',
+                text: standard > 0
+                    ? ttf('Score {score} / {target}', { score: summary.score.toFixed(1), target: Math.round(standard) })
+                    : ttf('Score {score}', { score: summary.score.toFixed(1) }),
+            });
+        }
+        const bar = row.createDiv({ cls: 'ft-mix-bar' });
+        if (rightColor) bar.setCssStyles({ background: rightColor });
+        if (!compact) {
+            bar.setAttr('data-tip', standard > 0
+                ? ttf('24h standard: {hours}h of {quadrant} + {dailyHours}h daily = {score} points', {
+                    hours: settings.standardHours,
+                    quadrant: quadrantLabel('q2'),
+                    dailyHours: Math.max(0, 24 - settings.standardHours),
+                    score: Math.round(standard),
+                })
+                : tt('Standard target disabled (Important, not urgent score is 0)'));
+        }
+        const fill = bar.createDiv({ cls: 'ft-mix-bar-fill' });
+        const pct = standard > 0 ? Math.min(100, (summary.score / standard) * 100) : 0;
+        fill.setCssStyles({ width: `${pct}%`, backgroundColor: summary.mixedColor ?? '#9aa0a6' });
+        row.createSpan({
+            cls: 'ft-mix-required',
+            text: compact ? weightText : ttf('Required weight {weight}', { weight: weightText }),
+        });
+    }
+
     private renderCompactQuickRow(side: HTMLElement, settings: Settings): void {
         const panel = side.createDiv({ cls: 'ft-quick-panel' });
         const body = panel.createDiv({ cls: 'ft-quick-body' });
@@ -1519,18 +1574,7 @@ export class FakeTimeView extends ItemView {
         this.renderUrgentButton(body);
         const finishBadge = panel.createDiv({ cls: 'ft-finish-badge' });
         this.live.flag = finishBadge;
-        const summary = summarizeDoneBlocks(this.plugin.state.tower, settings, elapsedDaySec(Date.now()));
-        const standard = standardTargetScore(settings);
-        const bar = panel.createDiv({ cls: 'ft-mix-bar' });
-        const fill = bar.createDiv({ cls: 'ft-mix-bar-fill' });
-        const pct = standard > 0 ? Math.min(100, (summary.score / standard) * 100) : 0;
-        fill.setCssStyles({ width: `${pct}%`, backgroundColor: summary.mixedColor ?? '#9aa0a6' });
-        bar.createSpan({
-            cls: 'ft-mix-bar-label',
-            text: standard > 0
-                ? ttf('Score {score} / {target}', { score: summary.score.toFixed(1), target: Math.round(standard) })
-                : ttf('Score {score}', { score: summary.score.toFixed(1) }),
-        });
+        this.renderMixBar(panel, settings, true);
         this.renderParallelStrip(panel, settings);
     }
 
@@ -1561,27 +1605,8 @@ export class FakeTimeView extends ItemView {
         } else {
             const finishBadge = head.createDiv({ cls: 'ft-finish-badge ft-head-finish' });
             this.live.flag = finishBadge;
-            const summary = summarizeDoneBlocks(this.plugin.state.tower, settings, elapsedDaySec(Date.now()));
-            const standard = standardTargetScore(settings);
             this.renderParallelStrip(panel, settings);
-            const bar = panel.createDiv({ cls: 'ft-mix-bar' });
-            bar.setAttr('data-tip', standard > 0
-                ? ttf('24h standard: {hours}h of {quadrant} + {dailyHours}h daily = {score} points', {
-                    hours: settings.standardHours,
-                    quadrant: quadrantLabel('q2'),
-                    dailyHours: Math.max(0, 24 - settings.standardHours),
-                    score: Math.round(standard),
-                })
-                : tt('Standard target disabled (Important, not urgent score is 0)'));
-            const fill = bar.createDiv({ cls: 'ft-mix-bar-fill' });
-            const pct = standard > 0 ? Math.min(100, (summary.score / standard) * 100) : 0;
-            fill.setCssStyles({ width: `${pct}%`, backgroundColor: summary.mixedColor ?? '#9aa0a6' });
-            bar.createSpan({
-                cls: 'ft-mix-bar-label',
-                text: standard > 0
-                    ? ttf('Score {score} / {target}', { score: summary.score.toFixed(1), target: Math.round(standard) })
-                    : ttf('Score {score}', { score: summary.score.toFixed(1) }),
-            });
+            this.renderMixBar(panel, settings, false);
         }
     }
 
@@ -2179,6 +2204,8 @@ export class FakeTimeView extends ItemView {
         }
 
         const geometry = this.towerGeometry(tower.clientWidth || 600);
+        this.lastBottomMs = bottomMs;
+        this.lastDailyRefreshAt = now;
         // Daily bricks only describe time already lived through, never the future plan.
         this.renderDailyBlocks(tower, schedule, settings, bottomMs, Math.min(this.timelineTopMs, now), geometry);
         for (const block of this.plugin.state.tower) {
@@ -2554,6 +2581,11 @@ export class FakeTimeView extends ItemView {
         // Very short / narrow bars never show text (title, meta, actions).
         el.toggleClass('is-slab', finalHeight < 22);
         el.toggleClass('is-tiny', finalHeight >= 22 && finalHeight < 32);
+        // Capsule-first height tiers: <22 hide, 22–36 capsule only,
+        // 36–52 capsule + title, >=52 capsule + title + meta.
+        el.toggleClass('ft-tier-hide', finalHeight < 22);
+        el.toggleClass('ft-tier-capsule', finalHeight >= 22 && finalHeight < 36);
+        el.toggleClass('ft-tier-title', finalHeight >= 36 && finalHeight < 52);
         el.setCssProps({ '--ft-block-color': color });
 
         const priorDone = Math.max(0, block.doneSec ?? 0);
@@ -2568,6 +2600,8 @@ export class FakeTimeView extends ItemView {
 
         let progressEl: HTMLElement | undefined;
 
+        // Capsule is the first row; title and meta stack below it.
+        const badge = el.createDiv({ cls: 'ft-block-badge' });
         const row = el.createDiv({ cls: 'ft-block-row' });
         const titleWrap = row.createDiv({ cls: 'ft-block-title-wrap' });
         if (isBreak) {
@@ -2581,7 +2615,6 @@ export class FakeTimeView extends ItemView {
         const titleEl = titleWrap.createSpan({ cls: 'ft-block-title', text: displayTitle });
         titleEl.setAttr('title', displayTitle);
 
-        const badge = row.createSpan({ cls: 'ft-block-badge' });
         let timerEl: HTMLElement | undefined;
         let timeEl: HTMLElement | undefined;
         let metaEl: HTMLElement | undefined;
@@ -2834,6 +2867,11 @@ export class FakeTimeView extends ItemView {
         }
         // Compact clock pill lives in the left hour gutter, never over block titles.
         this.live.nowLabel?.setText(formatClock(now));
+        const dailyRefreshMs = Math.max(1, settings.autoFollowIntervalMin || 5) * 60000;
+        if (now - this.lastDailyRefreshAt >= dailyRefreshMs) {
+            this.lastDailyRefreshAt = now;
+            this.refreshDailyBlocksLive(schedule, settings, now);
+        }
 
         this.renderCurrentBlockState(schedule);
         this.updateParallelStripLive();
@@ -3296,6 +3334,35 @@ export class FakeTimeView extends ItemView {
 
     // --------------------------------------------------------------- tree lines
 
+    /**
+     * Keep the normal font size on every tower block; shrink only the blocks
+     * whose title or time badge would otherwise clip or crowd each other.
+     * Called after render and on layout resize.
+     */
+    private fitTowerText(): void {
+        const root = this.towerEl;
+        if (!root) return;
+        const steps = [1, 0.92, 0.84, 0.76, 0.68];
+        for (const el of Array.from(root.querySelectorAll<HTMLElement>('.ft-block'))) {
+            const row = el.querySelector<HTMLElement>('.ft-block-row');
+            if (!row) continue;
+            const badge = el.querySelector<HTMLElement>('.ft-block-badge');
+            const layout = (): boolean => {
+                const pad = parseFloat(getComputedStyle(el).paddingLeft) || 0;
+                const elRect = el.getBoundingClientRect();
+                if (badge) {
+                    const b = badge.getBoundingClientRect();
+                    if (b.left < elRect.left + pad - 0.5 || b.right > elRect.right - pad + 0.5) return false;
+                }
+                return true;
+            };
+            for (const step of steps) {
+                el.style.setProperty('--ft-fit', String(step));
+                if (layout()) break;
+            }
+        }
+    }
+
     private observeLayout(body: HTMLElement): void {
         this.resizeObserver?.disconnect();
         const observer = new ResizeObserver(() => {
@@ -3307,6 +3374,7 @@ export class FakeTimeView extends ItemView {
             if (this.lineFrame !== null) this.win().cancelAnimationFrame(this.lineFrame);
             this.lineFrame = this.win().requestAnimationFrame(() => {
                 this.lineFrame = null;
+                this.fitTowerText();
                 this.drawTreeLines();
             });
         });

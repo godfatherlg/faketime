@@ -23,6 +23,7 @@ const NUMBER_LIMITS: Record<string, { min: number; max: number }> = {
     notifyVolume: { min: 0, max: 100 },
     parallelIntervalMin: { min: 1, max: 240 },
     minRecordMin: { min: 0, max: 60 },
+    sidebarDefaultWidth: { min: 180, max: 600 },
 };
 
 const BOOLEAN_KEYS = new Set([
@@ -345,6 +346,16 @@ export class FakeTimeSettingTab extends PluginSettingTab {
                         name: tt('Show time tower in the right sidebar'),
                         desc: tt('Keeps a time tower view in the right sidebar. Turning it off closes only right-sidebar copies (popouts and other panes stay untouched).'),
                         control: { type: 'toggle', key: 'sidebarView' },
+                    },
+                    {
+                        name: tt('Sidebar default width (px)'),
+                        desc: tt('Click the timer icon on the time tower tab to toggle the right sidebar between this width and the previous width.'),
+                        control: { type: 'number', key: 'sidebarDefaultWidth', min: 180, max: 600, step: 1 },
+                    },
+                    {
+                        name: tt('Use current sidebar width as default'),
+                        desc: tt('Set the default width to the current right sidebar width.'),
+                        action: () => { void this.plugin.setSidebarWidthAsDefault(); },
                     },
                 ],
             },

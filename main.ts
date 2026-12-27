@@ -92,6 +92,7 @@ export default class FakeTimePlugin extends Plugin {
     private pendingStartAfterOvertime: { kind: 'pool' | 'tower'; id: string } | null = null;
     private sidebarSyncToken = 0;
     private sidebarOpenBySetting = false;
+    private sidebarWidthBeforeToggle: number | null = null;
     private sidebarLayoutTimer: number | null = null;
     private lastImportError: 'invalid' | 'save' | null = null;
     private audioCtx: AudioContext | null = null;
@@ -167,6 +168,7 @@ export default class FakeTimePlugin extends Plugin {
         this.addRibbonIcon('timer', tt('Time tower'), () => {
             void this.openMainView();
         });
+        this.bindClockTabWidth();
 
         this.addCommand({
             id: 'open-time-tower',
@@ -686,10 +688,10 @@ export default class FakeTimePlugin extends Plugin {
             if (this.unloaded || token !== this.sidebarSyncToken || !this.settings.sidebarView) return;
             // Give the sidebar a comfortable default width on first open;
             // user resizes afterwards are left untouched.
-            try {
-                const split = this.app.workspace.rightSplit as unknown as { setSize?: (size: number) => void } | null;
-                split?.setSize?.(286.5);
-            } catch { /* layout not ready */ }
+        try {
+            const split = this.app.workspace.rightSplit as unknown as { setSize?: (size: number) => void } | null;
+            split?.setSize?.(this.settings.sidebarDefaultWidth);
+        } catch { /* layout not ready */ }
             this.app.workspace.rightSplit?.expand?.();
             void this.app.workspace.revealLeaf(leaf);
         } else {
@@ -698,6 +700,47 @@ export default class FakeTimePlugin extends Plugin {
         }
         this.sidebarOpenBySetting = true;
         if (!this.unloaded && token === this.sidebarSyncToken) this.refreshViews();
+    }
+
+    private currentSidebarWidth(): number {
+        const split = this.app.workspace.rightSplit as unknown as { size?: number; containerEl?: HTMLElement } | null;
+        const size = typeof split?.size === 'number' ? split.size : (split?.containerEl?.clientWidth ?? 0);
+        return Math.round(size);
+    }
+
+    private bindClockTabWidth(): void {
+        const onClick = (event: MouseEvent): void => {
+            const target = event.target as HTMLElement | null;
+            if (!target?.closest('.workspace-tab-header[data-type="faketime-view"] .workspace-tab-header-inner-icon')) return;
+            const split = this.app.workspace.rightSplit as unknown as { setSize?: (size: number) => void } | null;
+            if (typeof split?.setSize !== 'function') return;
+            const current = this.currentSidebarWidth();
+            if (current < 1) return;
+            const targetWidth = Math.max(180, Math.min(600, Math.round(this.settings.sidebarDefaultWidth)));
+            event.stopPropagation();
+            event.preventDefault();
+            if (Math.abs(current - targetWidth) > 2) {
+                this.sidebarWidthBeforeToggle = current;
+                split.setSize(targetWidth);
+            } else if (this.sidebarWidthBeforeToggle !== null && Math.abs(this.sidebarWidthBeforeToggle - targetWidth) > 2) {
+                const restore = this.sidebarWidthBeforeToggle;
+                this.sidebarWidthBeforeToggle = null;
+                split.setSize(restore);
+            }
+        };
+        activeDocument.addEventListener('click', onClick, true);
+        this.register(() => activeDocument.removeEventListener('click', onClick, true));
+    }
+
+    async setSidebarWidthAsDefault(): Promise<void> {
+        const current = this.currentSidebarWidth();
+        if (current < 180 || current > 600) {
+            new Notice(tt('Cannot read the current right sidebar width'));
+            return;
+        }
+        await this.updateSettings({ sidebarDefaultWidth: current });
+        this.settingTab?.refreshTab();
+        new Notice(ttf('Sidebar default width set to {width} px', { width: current }));
     }
 
     private reconcileManuallyClosedSidebar(): void {
