@@ -10,7 +10,9 @@ import {
     addPreset as engineAddPreset,
     addPresetInstanceToPool as engineAddPresetInstanceToPool,
     compactPresetSeries as engineCompactPresetSeries,
+    normalizeMergedShortBlocks as engineNormalizeMergedShortBlocks,
     completeCurrent as engineCompleteCurrent,
+    createSameNamePlannedBlock as engineCreateSameNamePlannedBlock,
     finishParallelHandling as engineFinishParallelHandling,
     parallelWatchView as engineParallelWatchView,
     removeParallelWatchToPool as engineRemoveParallelWatchToPool,
@@ -169,6 +171,7 @@ export default class FakeTimePlugin extends Plugin {
             void this.openMainView();
         });
         this.bindClockTabWidth();
+        this.bindToggleKeys();
 
         this.addCommand({
             id: 'open-time-tower',
@@ -402,6 +405,8 @@ export default class FakeTimePlugin extends Plugin {
     }
 
     private async commit(options: { undo?: boolean } = {}): Promise<void> {
+        engineCompactPresetSeries(this.state);
+        engineNormalizeMergedShortBlocks(this.state, this.settings);
         engineCompactPresetSeries(this.state);
         const json = JSON.stringify(this.state);
         if (options.undo !== false && this.lastSerializedState && json !== this.lastSerializedState) {
@@ -732,6 +737,31 @@ export default class FakeTimePlugin extends Plugin {
         this.register(() => activeDocument.removeEventListener('click', onClick, true));
     }
 
+    /** One document-level Space / Ctrl+Z handler for every faketime view (sidebar or main). */
+    private bindToggleKeys(): void {
+        const onKeyDown = (event: KeyboardEvent): void => {
+            const target = event.target;
+            if (target instanceof Element && target.closest('input, textarea, select, [contenteditable="true"]')) return;
+            if (activeDocument.querySelector('.modal:not(.is-hidden)')) return;
+            const inFaketime = !!this.app.workspace.getActiveViewOfType(FakeTimeView)
+                || (target instanceof Element && !!target.closest('[data-type="faketime-view"]'))
+                || !!activeDocument.activeElement?.closest?.('[data-type="faketime-view"]');
+            if (!inFaketime) return;
+            if (event.code === 'Space' || event.key === ' ') {
+                if (event.repeat || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+                event.preventDefault();
+                void this.toggleFocus();
+                return;
+            }
+            if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'z') {
+                event.preventDefault();
+                void this.undoLast();
+            }
+        };
+        activeDocument.addEventListener('keydown', onKeyDown, true);
+        this.register(() => activeDocument.removeEventListener('keydown', onKeyDown, true));
+    }
+
     async setSidebarWidthAsDefault(): Promise<void> {
         const current = this.currentSidebarWidth();
         if (current < 180 || current > 600) {
@@ -981,6 +1011,13 @@ export default class FakeTimePlugin extends Plugin {
 
     async movePoolInQuadrant(id: string, delta: number): Promise<void> {
         if (engineMovePoolItem(this.state, id, delta)) await this.commit();
+    }
+
+    async pinPoolInQuadrant(id: string): Promise<void> {
+        const block = this.state.pool.find((item) => item.id === id);
+        if (!block) return;
+        const first = this.state.pool.find((item) => item.quadrant === block.quadrant && item.id !== id);
+        if (enginePlacePoolItem(this.state, id, block.quadrant, first?.id)) await this.commit();
     }
 
     async movePoolToPosition(id: string, quadrant: Quadrant, beforeId?: string | null): Promise<void> {
@@ -1478,6 +1515,13 @@ export default class FakeTimePlugin extends Plugin {
             engineCompactPresetSeries(this.state);
             await this.commit({ undo: false });
         });
+    }
+
+    async createSameNameBlock(blockId: string): Promise<void> {
+        const created = engineCreateSameNamePlannedBlock(this.state, blockId);
+        if (!created) return;
+        await this.commit();
+        new Notice(ttf('Created same-name block "{title}" at the end of the reserved queue', { title: created.title }));
     }
 
     async backfillDoneBlock(poolId: string, startMs: number, endMs: number): Promise<void> {

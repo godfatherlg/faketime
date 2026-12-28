@@ -1,6 +1,6 @@
 import { ItemView, Menu, Notice, WorkspaceLeaf, setIcon } from 'obsidian';
 import type FakeTimePlugin from '../main';
-import { MAX_PARALLEL_WATCHES, breakReminderState, canAddParallelWatch, canInterruptFocus, immediateBreakEligibility, parallelWatchView, toChineseNumeral, type BreakEligibility } from './engine';
+import { MAX_PARALLEL_WATCHES, breakReminderState, canAddParallelWatch, canInterruptFocus, immediateBreakEligibility, isMergedShortBlock, parallelWatchView, toChineseNumeral, type BreakEligibility } from './engine';
 import {
     QUADRANTS,
     type ParallelWatch,
@@ -221,42 +221,8 @@ export class FakeTimeView extends ItemView {
 
     async onOpen(): Promise<void> {
         this.bindStaticTooltips();
-        this.bindSpaceToggle();
-        this.bindUndoKey();
         this.render();
         this.tickHandle = this.registerInterval(this.win().setInterval(() => this.updateLive(), 1000));
-    }
-
-    /** Space toggles pause/resume only while this view (main or sidebar) is active. */
-    private bindSpaceToggle(): void {
-        this.registerDomEvent(activeDocument, 'keydown', (event: KeyboardEvent) => {
-            if (event.code !== 'Space' && event.key !== ' ') return;
-            if (event.repeat || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
-            const target = event.target;
-            if (target instanceof Element && target.closest('input, textarea, select, [contenteditable="true"], button, a, [role="button"]')) return;
-            if (activeDocument.querySelector('.modal:not(.is-hidden)')) return;
-            const activeView = this.app.workspace.getActiveViewOfType(FakeTimeView);
-            const focusedHere = this.contentEl.contains(activeDocument.activeElement);
-            if (activeView !== this && !focusedHere) return;
-            event.preventDefault();
-            void this.plugin.toggleFocus();
-        });
-    }
-
-    /** Ctrl/Cmd+Z undoes the last action only while this view is active. */
-    private bindUndoKey(): void {
-        this.registerDomEvent(activeDocument, 'keydown', (event: KeyboardEvent) => {
-            if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey) return;
-            if (event.key.toLowerCase() !== 'z') return;
-            const target = event.target;
-            if (target instanceof Element && target.closest('input, textarea, select, [contenteditable="true"]')) return;
-            if (activeDocument.querySelector('.modal:not(.is-hidden)')) return;
-            const activeView = this.app.workspace.getActiveViewOfType(FakeTimeView);
-            const focusedHere = this.contentEl.contains(activeDocument.activeElement);
-            if (activeView !== this && !focusedHere) return;
-            event.preventDefault();
-            void this.plugin.undoLast();
-        });
     }
 
     async onClose(): Promise<void> {
@@ -565,12 +531,7 @@ export class FakeTimeView extends ItemView {
     }
 
     private isIgnoredShortBlock(block: TowerBlock, settings: Settings): boolean {
-        const minMin = settings.minRecordMin ?? 0;
-        if (minMin <= 0 || block.status !== 'done') return false;
-        const sec = block.startedAt !== undefined && block.endedAt !== undefined
-            ? (block.endedAt - block.startedAt) / 1000
-            : (block.actualSec ?? 0);
-        return sec < minMin * 60;
+        return isMergedShortBlock(block, settings);
     }
 
     /**
@@ -592,6 +553,31 @@ export class FakeTimeView extends ItemView {
         const BASE_L = RULER + 2 * CH + LEFT_SLOT;
         const BASE_R = Math.max(BASE_L + 60, scrollWidth - (RULER + MAX_LANE * LANE_CH));
         return { CH, BASE_L, BASE_R, chL: BASE_L - LANE_CH, MAX_LANE, LANE_CH };
+    }
+
+    /** Keep the topmost daily brick flush with the now line between 5-min rebuilds. */
+    private syncLastDailyBrickToNow(now: number): void {
+        const tower = this.towerEl;
+        if (!tower) return;
+        const bricks = tower.querySelectorAll<HTMLElement>('.ft-daily-visual');
+        const seg = bricks[bricks.length - 1];
+        if (!seg) return;
+        const start = Number(seg.getAttribute('data-start-ms'));
+        if (!Number.isFinite(start)) return;
+        // Stop at the first block that began after this daily stretch; otherwise
+        // extending to `now` would cover a block started since the last rebuild.
+        let end = Math.min(this.timelineTopMs, now);
+        const schedule = computeSchedule(this.plugin.state.tower, now);
+        for (const t of Object.values(schedule.timings)) {
+            if (t.start > start && t.start < end) end = t.start;
+        }
+        const yTop = this.timeToY(end);
+        const height = this.timeToY(start) - yTop;
+        if (height < 2) {
+            seg.remove();
+            return;
+        }
+        seg.setCssStyles({ top: `${Math.round(yTop)}px`, height: `${Math.round(height)}px` });
     }
 
     /** Rebuild daily bricks (heights and duration pills) at the auto-follow cadence. */
@@ -667,6 +653,7 @@ export class FakeTimeView extends ItemView {
             const height = this.timeToY(start) - yTop;
             if (height < 2) continue;
             const seg = tower.createDiv({ cls: 'ft-block ft-done ft-daily-visual' });
+            seg.setAttr('data-start-ms', String(start));
             seg.setCssStyles({
                 top: `${Math.round(yTop)}px`,
                 height: `${Math.round(height)}px`,
@@ -1535,8 +1522,13 @@ export class FakeTimeView extends ItemView {
         const summary = summarizeDoneBlocks(this.plugin.state.tower, settings, elapsedSec);
         const standard = standardTargetScore(settings);
         const required = standard > 0 ? requiredWeightToTarget(summary.score, standard, elapsedSec) : null;
+        const afterTower = standard > 0
+            ? requiredWeightToTarget(summary.score + this.towerRemainingScore(settings), standard, elapsedSec)
+            : null;
         const rightColor = required !== null ? requiredWeightColor(required, settings) : null;
-        const weightText = required === null ? '—' : required.toFixed(2);
+        const weightText = required === null
+            ? '—'
+            : afterTower === null ? required.toFixed(2) : `${required.toFixed(2)} / ${afterTower.toFixed(2)}`;
         if (!compact) {
             row.createSpan({
                 cls: 'ft-mix-score',
@@ -1566,6 +1558,50 @@ export class FakeTimeView extends ItemView {
         });
     }
 
+    /** Score still expected from the running remainder plus all reserved tower blocks. */
+    private towerRemainingScore(settings: Settings): number {
+        const schedule = computeSchedule(this.plugin.state.tower, Date.now());
+        let score = 0;
+        for (const block of this.plugin.state.tower) {
+            if (block.kind !== 'focus' || block.status === 'done' || block.pendingClassify || block.daily) continue;
+            let sec = 0;
+            if (block.status === 'current') {
+                sec = schedule.current && schedule.current.block.id === block.id
+                    ? Math.max(0, schedule.current.remainingSec)
+                    : Math.max(0, block.plannedSec - (block.elapsedSec ?? 0));
+            } else if (block.status === 'planned') {
+                sec = Math.max(0, block.plannedSec - (block.doneSec ?? 0));
+            }
+            score += (sec / 60) * effectiveBlockWeight(block, settings);
+        }
+        return score;
+    }
+
+    /** What required weight would become if every pool block were completed after all tower work. */
+    private poolForecast(settings: Settings, compact: boolean): string | null {
+        const pool = this.plugin.state.pool;
+        if (pool.length === 0) return null;
+        const standard = standardTargetScore(settings);
+        if (standard <= 0) return null;
+        const elapsedSec = elapsedDaySec(Date.now());
+        const summary = summarizeDoneBlocks(this.plugin.state.tower, settings, elapsedSec);
+        const towerScore = summary.score + this.towerRemainingScore(settings);
+        const poolSec = pool.reduce((sum, b) => sum + Math.max(0, b.remainingSec), 0);
+        const poolScore = pool.reduce(
+            (sum, b) => sum + (Math.max(0, b.remainingSec) / 60) * effectiveBlockWeight(b, settings),
+            0,
+        );
+        const before = requiredWeightToTarget(towerScore, standard, elapsedSec);
+        const after = requiredWeightToTarget(towerScore + poolScore, standard, elapsedSec);
+        const from = before === null ? '—' : before.toFixed(2);
+        const to = after === null ? '—' : after.toFixed(2);
+        return compact
+            ? ttf('Pool {duration} → {to}', { duration: formatShortDuration(poolSec), to })
+            : ttf('Pool {duration} · doing all lowers required weight {from} → {to}', {
+                duration: formatShortDuration(poolSec), from, to,
+            });
+    }
+
     private renderCompactQuickRow(side: HTMLElement, settings: Settings): void {
         const panel = side.createDiv({ cls: 'ft-quick-panel' });
         const body = panel.createDiv({ cls: 'ft-quick-body' });
@@ -1575,6 +1611,12 @@ export class FakeTimeView extends ItemView {
         const finishBadge = panel.createDiv({ cls: 'ft-finish-badge' });
         this.live.flag = finishBadge;
         this.renderMixBar(panel, settings, true);
+        const compactForecast = this.poolForecast(settings, true);
+        if (compactForecast) {
+            const line = panel.createDiv({ cls: 'ft-pool-forecast' });
+            line.setText(compactForecast);
+            line.setAttr('data-tip', tt('If all pool blocks were completed today, using their weights'));
+        }
         this.renderParallelStrip(panel, settings);
     }
 
@@ -1607,6 +1649,12 @@ export class FakeTimeView extends ItemView {
             this.live.flag = finishBadge;
             this.renderParallelStrip(panel, settings);
             this.renderMixBar(panel, settings, false);
+            const forecast = this.poolForecast(settings, false);
+            if (forecast) {
+                const line = panel.createDiv({ cls: 'ft-pool-forecast' });
+                line.setText(forecast);
+                line.setAttr('data-tip', tt('If all pool blocks were completed today, using their weights'));
+            }
         }
     }
 
@@ -1620,10 +1668,8 @@ export class FakeTimeView extends ItemView {
         const panel = side.createDiv({ cls: `ft-quadrant ft-q-${quadrant}` });
         panel.setAttr('data-quadrant', quadrant);
         panel.setCssProps({ '--ft-qcolor': color });
-        const blocks = this.plugin.state.pool
-            .filter((block) => block.quadrant === quadrant)
-            .slice()
-            .sort((a, b) => effectiveBlockWeight(b, settings) - effectiveBlockWeight(a, settings));
+        // Preserve the user's manual pool order (up/down/pin/drag); do not re-sort by weight.
+        const blocks = this.plugin.state.pool.filter((block) => block.quadrant === quadrant);
         const head = panel.createDiv({ cls: 'ft-quadrant-head' });
         const dot = head.createSpan({ cls: 'ft-dot' });
         dot.setCssStyles({ backgroundColor: color });
@@ -2040,6 +2086,10 @@ export class FakeTimeView extends ItemView {
         });
         const sameQuadrant = this.plugin.state.pool.filter((item) => item.quadrant === block.quadrant);
         const posInQuadrant = sameQuadrant.findIndex((item) => item.id === block.id);
+        const poolTop = this.iconButton(actions, 'ft-pool-top', 'chevrons-up', tt('Pin to top of quadrant'), () => {
+            void this.plugin.pinPoolInQuadrant(block.id);
+        });
+        poolTop.disabled = posInQuadrant <= 0;
         const poolUp = this.iconButton(actions, 'ft-pool-up', 'arrow-up', tt('Move earlier in quadrant'), () => {
             void this.plugin.movePoolInQuadrant(block.id, -1);
         });
@@ -2622,7 +2672,8 @@ export class FakeTimeView extends ItemView {
             timerEl = badge.createSpan({ cls: 'ft-block-timer ft-time-pill' });
             this.live.currentBlockTimer = timerEl;
         } else if (status === 'planned') {
-            timerEl = badge.createSpan({ cls: 'ft-block-duration', text: ttf('Planned {duration}', { duration: formatShortDuration(block.plannedSec) }) });
+            // Only the clock range capsule stays on row 1 so it remains centered;
+            // the planned duration goes below the block title.
             timeEl = badge.createSpan({
                 cls: 'ft-block-time ft-time-pill',
                 text: timing ? clockRangeText(timing.start, timing.end) : '',
@@ -2646,11 +2697,14 @@ export class FakeTimeView extends ItemView {
                     ? tt('Parallel handling — returns to the urgent task when done')
                     : tt('Open-ended urgent timing — finish and classify'));
             } else if (isBreak) metaEl.setText(tt('Break'));
-            else if (hasShadow) {
-                metaEl.setText(ttf('Shadow: {done} done, {left} left', {
-                    done: formatShortDuration(priorDone),
-                    left: formatShortDuration(block.plannedSec),
-                }));
+            else if (status === 'planned') {
+                const plannedText = ttf('Planned {duration}', { duration: formatShortDuration(block.plannedSec) });
+                metaEl.setText(hasShadow
+                    ? `${plannedText} · ${ttf('Shadow: {done} done, {left} left', {
+                        done: formatShortDuration(priorDone),
+                        left: formatShortDuration(block.plannedSec),
+                    })}`
+                    : plannedText);
             }
         }
 
@@ -2680,6 +2734,17 @@ export class FakeTimeView extends ItemView {
             this.iconButton(actions, 'ft-block-plus5', 'plus', tt('Add 5 minutes to the running block'), () => {
                 void this.plugin.extendCurrent(5 * 60);
             });
+            el.addEventListener('contextmenu', (event) => {
+                event.preventDefault();
+                event.stopPropagation();
+                const menu = new Menu();
+                menu.addItem((item) => {
+                    item.setTitle(tt('Create same-name block'));
+                    item.setIcon('copy');
+                    item.onClick(() => { void this.plugin.createSameNameBlock(block.id); });
+                });
+                menu.showAtMouseEvent(event);
+            });
         }
 
         if (isPending) {
@@ -2707,6 +2772,13 @@ export class FakeTimeView extends ItemView {
                         else new AddBlockModal(this.app, this.plugin, { mode: 'edit-done', targetId: block.id }).open();
                     });
                 });
+                if (!isBreak) {
+                    menu.addItem((item) => {
+                        item.setTitle(tt('Create same-name block'));
+                        item.setIcon('copy');
+                        item.onClick(() => { void this.plugin.createSameNameBlock(block.id); });
+                    });
+                }
                 menu.addItem((item) => {
                     item.setTitle(tt('Delete'));
                     item.setIcon('trash-2');
@@ -2871,6 +2943,8 @@ export class FakeTimeView extends ItemView {
         if (now - this.lastDailyRefreshAt >= dailyRefreshMs) {
             this.lastDailyRefreshAt = now;
             this.refreshDailyBlocksLive(schedule, settings, now);
+        } else {
+            this.syncLastDailyBrickToNow(now);
         }
 
         this.renderCurrentBlockState(schedule);
@@ -3295,6 +3369,7 @@ export class FakeTimeView extends ItemView {
                 lines.push(clockRangeText(liveBlock.startedAt, liveBlock.endedAt));
             }
             if (!isBreak) {
+                lines.push(ttf('Weight {weight}', { weight: effectiveBlockWeight(liveBlock, settings).toFixed(2) }));
                 const score = ((liveBlock.actualSec ?? 0) / 60) * (settings.scores[quadrantOf(liveBlock)] ?? 0);
                 lines.push(ttf('Score contribution +{score}', { score: score.toFixed(1) }));
             }
@@ -3306,6 +3381,7 @@ export class FakeTimeView extends ItemView {
                 lines.push(ttf('Remaining {time}', { time: formatTimer(schedule.current.remainingSec) }));
             }
             if (!isBreak) {
+                lines.push(ttf('Weight {weight}', { weight: effectiveBlockWeight(liveBlock, settings).toFixed(2) }));
                 const score = (liveBlock.plannedSec / 60) * (settings.scores[quadrantOf(liveBlock)] ?? 0);
                 lines.push(ttf('Potential score +{score}', { score: score.toFixed(1) }));
             }
@@ -3324,6 +3400,7 @@ export class FakeTimeView extends ItemView {
                 }));
             }
             if (!isBreak) {
+                lines.push(ttf('Weight {weight}', { weight: effectiveBlockWeight(liveBlock, settings).toFixed(2) }));
                 const score = (liveBlock.plannedSec / 60) * (settings.scores[quadrantOf(liveBlock)] ?? 0);
                 lines.push(ttf('Potential score +{score}', { score: score.toFixed(1) }));
             }

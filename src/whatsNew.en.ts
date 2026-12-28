@@ -1,7 +1,8 @@
 /** English What's New entries for the current release. */
 export const WHATS_NEW_EN: string[] = [
-    'Target bar now shows required weight outside the bar; its right end takes the required weight color (deep red when above 1.0), and the narrow sidebar shows only the bar and weight number.',
-    'Time capsule moves to the first row, centered at a fixed standard size, with title and clock range stacked below; height tiers hide lower-priority lines and only shrink the capsule when width is truly tight.',
-    'Daily bricks show a duration capsule refreshed every 5 minutes (and immediately when a block is added); the duplicate pause capsule below the now line is gone.',
-    'Set a sidebar default width (or click "Use current sidebar width as default") and toggle it by clicking the timer icon on the time tower tab.',
+    'Sidebar default width is now 270 px, and the current-task card shows "elapsed / total" on the same line as the title.',
+    'Right-click a done or running tower block to create a same-name block at the end of the reserved queue; hover details now show the block weight above its score contribution.',
+    'Pool cards keep manual order with a Pin button, and a forecast shows the required weight after completing the pool; the target bar shows "current / after all tower reservations".',
+    'Short done fragments merge into their adjacent full-size block (sharing its name and number series), and reserved blocks show their planned duration below the title so the clock capsule stays centered.',
+    'Space (pause/resume) and Ctrl/Cmd+Z work anywhere in the active time-tower view; daily bricks stay flush with the now line without covering running blocks.',
 ];

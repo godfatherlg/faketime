@@ -59,7 +59,7 @@ export function createDefaultSettings(): Settings {
         parallelReminderSound: true,
         dailyScore: DEFAULT_DAILY_SCORE,
         sidebarView: false,
-        sidebarDefaultWidth: 286.5,
+        sidebarDefaultWidth: 270,
         doneColorMode: 'blend',
         timelineWindow: 'active',
         showPlannedTimes: false,
@@ -346,6 +346,9 @@ function normalizeTowerBlock(raw: unknown, usedIds: Set<string>, forceDone = fal
     }
     if (typeof raw.continuationOf === 'string' && raw.continuationOf.trim()) {
         block.continuationOf = raw.continuationOf.trim().slice(0, 120);
+    }
+    if (typeof raw.mergedInto === 'string' && raw.mergedInto.trim()) {
+        block.mergedInto = raw.mergedInto.trim().slice(0, 120);
     }
     if (status === 'done') {
         block.actualSec = Math.max(0, clampNumber(raw.actualSec, 0, 0, 48 * 3600));

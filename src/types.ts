@@ -106,6 +106,8 @@ export interface TowerBlock {
     seriesOrder?: number;
     /** Id of the original block of this preset instance; pause/resume continuations share its number. */
     continuationOf?: string;
+    /** Tiny done fragment merged into an adjacent full-size block (shares its name/series). */
+    mergedInto?: string;
 }
 
 export interface DayRecord {

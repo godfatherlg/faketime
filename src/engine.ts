@@ -624,6 +624,7 @@ function seriesProps(source: { presetSeries?: string; seriesOrder?: number }): {
 function nextSeriesOrder(state: FtState, series: string): number {
     let max = 0;
     for (const block of [...state.tower, ...state.pool]) {
+        if ('mergedInto' in block && block.mergedInto) continue;
         if (block.presetSeries === series && typeof block.seriesOrder === 'number' && block.seriesOrder > max) {
             max = block.seriesOrder;
         }
@@ -639,6 +640,7 @@ function nextSeriesOrder(state: FtState, series: string): number {
 export function compactPresetSeries(state: FtState): void {
     const groups = new Map<string, Array<{ item: PoolBlock | TowerBlock; order: number; pos: number }>>();
     [...state.tower, ...state.pool].forEach((block, pos) => {
+        if ('mergedInto' in block && block.mergedInto) return;
         const series = block.presetSeries;
         if (!series) return;
         const order = typeof block.seriesOrder === 'number' && Number.isFinite(block.seriesOrder) ? block.seriesOrder : pos;
@@ -673,6 +675,7 @@ export function compactPresetSeries(state: FtState): void {
     const generic = new Set(['Untitled', 'Urgent placeholder', 'Pending classification', 'Daily', 'Short break', 'Long break']);
     const dupGroups = new Map<string, Array<{ item: PoolBlock | TowerBlock | ParallelWatch; order: number; pos: number }>>();
     [...state.tower, ...state.pool, ...(state.parallel ?? [])].forEach((item, pos) => {
+        if ('mergedInto' in item && item.mergedInto) return;
         if ('presetSeries' in item && item.presetSeries) return;
         if (!('remainingMs' in item) && 'kind' in item && item.kind !== 'focus') return;
         const base = stripNum(item.title);
@@ -699,6 +702,85 @@ export function compactPresetSeries(state: FtState): void {
         for (const entry of entries) {
             const origin = 'continuationOf' in entry.item ? entry.item.continuationOf : undefined;
             if (origin && titleByOrigin.has(origin)) entry.item.title = titleByOrigin.get(origin)!;
+        }
+    }
+}
+
+/** Done fragments shorter than `minRecordMin` are merged into an adjacent full block. */
+export function isMergedShortBlock(block: TowerBlock, settings: Settings): boolean {
+    const minMin = settings.minRecordMin ?? 0;
+    if (minMin <= 0 || block.status !== 'done') return false;
+    const sec = block.startedAt !== undefined && block.endedAt !== undefined
+        ? (block.endedAt - block.startedAt) / 1000
+        : (block.actualSec ?? 0);
+    return sec < minMin * 60;
+}
+
+const MERGE_TOL_MS = 120000;
+
+/**
+ * Host rule (tower bottom = earlier / 下, top = later / 上): a short fragment
+ * only ever merges into one of the two immediately adjacent full-size blocks;
+ * prefer the lower neighbour so a newly started upper task never gets stray
+ * time prepended, falling back to the upper neighbour only when no lower task
+ * is within 2 minutes. Hosts are never short fragments themselves.
+ */
+export function mergeHostForShortBlock(
+    state: FtState,
+    block: TowerBlock,
+    settings: Settings,
+): TowerBlock | null {
+    const interval = block.startedAt !== undefined && block.endedAt !== undefined
+        ? { start: block.startedAt, end: block.endedAt }
+        : null;
+    if (!interval) return null;
+    const hosts = state.tower.filter(
+        (item) => item.id !== block.id
+            && !isMergedShortBlock(item, settings)
+            && item.startedAt !== undefined
+            && item.endedAt !== undefined,
+    );
+    let lower: TowerBlock | null = null;
+    let lowerGap = Infinity;
+    let upper: TowerBlock | null = null;
+    let upperGap = Infinity;
+    for (const item of hosts) {
+        const s = item.startedAt!;
+        const e = item.endedAt!;
+        const downGap = interval.start - e;
+        if (downGap >= -1000 && downGap < lowerGap) { lowerGap = downGap; lower = item; }
+        const upGap = s - interval.end;
+        if (upGap >= -1000 && upGap < upperGap) { upperGap = upGap; upper = item; }
+    }
+    return lower && lowerGap <= MERGE_TOL_MS ? lower : (upper && upperGap <= MERGE_TOL_MS ? upper : null);
+}
+
+/**
+ * Mark short done fragments as merged into their host and give them the host's
+ * name and series so they never occupy their own number. Call after
+ * compactPresetSeries so the host's number is already final.
+ */
+export function normalizeMergedShortBlocks(state: FtState, settings: Settings): void {
+    const hosts = new Map<string, TowerBlock | null>();
+    for (const block of state.tower) {
+        if (!isMergedShortBlock(block, settings)) {
+            delete block.mergedInto;
+            continue;
+        }
+        const host = mergeHostForShortBlock(state, block, settings);
+        hosts.set(block.id, host);
+        if (!host) {
+            delete block.mergedInto;
+            continue;
+        }
+        block.mergedInto = host.id;
+        block.title = host.title;
+        if (host.presetSeries) {
+            block.presetSeries = host.presetSeries;
+            block.seriesOrder = host.seriesOrder;
+        } else {
+            delete block.presetSeries;
+            delete block.seriesOrder;
         }
     }
 }
@@ -965,6 +1047,38 @@ export function planExtraBlock(
     compactPresetSeries(state);
     state.lastActiveAt = now;
     return { ended, next };
+}
+
+/**
+ * Create a same-name planned block at the END of the reserved queue from a
+ * done or running tower block, preserving quadrant, weight, preset series and
+ * note link. Re-numbering (unnumbered → 一 / 二, or next number) is handled by
+ * compactPresetSeries.
+ */
+export function createSameNamePlannedBlock(state: FtState, blockId: string): TowerBlock | null {
+    const source = state.tower.find((b) => b.id === blockId);
+    if (!source || (source.status !== 'done' && source.status !== 'current')) return null;
+    if (source.kind !== 'focus' || source.openEnded) return null;
+    const { done, current, planned } = splitTower(state.tower);
+    const next: TowerBlock = {
+        id: uid('p'),
+        title: source.title,
+        kind: 'focus',
+        quadrant: source.quadrant ?? 'q1',
+        plannedSec: Math.max(60, Math.round(source.plannedSec)),
+        doneSec: 0,
+        status: 'planned',
+        ...(isTaskWeight(source.weight) ? { weight: source.weight } : {}),
+        ...(source.sourceId ? { sourceId: source.sourceId } : {}),
+        ...(source.presetSeries
+            ? { presetSeries: source.presetSeries, seriesOrder: nextSeriesOrder(state, source.presetSeries) }
+            : {}),
+        ...(source.noteLink ? { noteLink: source.noteLink } : {}),
+    };
+    planned.push(next);
+    state.tower = joinTower(done, current, planned);
+    compactPresetSeries(state);
+    return next;
 }
 
 /** Finish the running block now; optionally record a smaller actual duration (overtime edit). */

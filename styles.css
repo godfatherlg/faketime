@@ -1967,24 +1967,46 @@
         min-width: 0;
     }
 
-    .ft-current-main,
-    .ft-current-timer-row {
+    /* Keep the block name and its elapsed/total timer on one line; metadata
+       and the progress bar flow to the next line in the narrow sidebar. */
+    .ft-current-main {
         min-width: 0;
         display: flex;
+        flex-direction: row;
         flex-wrap: wrap;
-        align-items: baseline;
+        align-items: center;
         gap: 4px 8px;
     }
 
     .ft-current-timer-row {
-        flex-wrap: nowrap;
-        gap: 6px;
+        display: contents;
+    }
+
+    .ft-current-title {
+        order: 1;
+        flex: 0 1 auto;
+        min-width: 0;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+    }
+
+    .ft-current-timer {
+        order: 2;
+        flex: 0 0 auto;
+        white-space: nowrap;
     }
 
     .ft-current-meta {
+        order: 3;
+        flex: 1 1 100%;
         margin-left: 0;
-        flex-basis: auto;
         white-space: nowrap;
+    }
+
+    .ft-current-progress {
+        order: 4;
+        flex: 1 1 100%;
     }
 
     .ft-body {
@@ -2687,4 +2709,15 @@
     margin-bottom: 0;
     border-radius: 99px;
     overflow: hidden;
+}
+
+.ft-pool-forecast {
+    font-size: 0.7em;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    color: var(--text-muted);
+    margin: -2px 0 6px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
 }

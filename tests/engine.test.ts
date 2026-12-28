@@ -55,6 +55,8 @@ import {
     immediateBreakEligibility,
     addPresetInstanceToPool,
     compactPresetSeries,
+    createSameNamePlannedBlock,
+    normalizeMergedShortBlocks,
     canInterruptFocus,
     toChineseNumeral,
     updatePoolBlock,
@@ -1303,6 +1305,51 @@ describe('daily preset block numbering and compaction', () => {
         const titles = state.pool.map((b) => b.title);
         expect(new Set(titles).size).toBe(titles.length);
         expect(titles.sort()).toEqual(['工作一', '工作二'].sort());
+    });
+
+    it('creates a same-name block at the end of the reserved queue with continuous numbering', () => {
+        const state = createEmptyState(Date.parse('2026-12-24T00:00:00'));
+        state.tower = [
+            { id: 'd1', title: '错题', kind: 'focus', quadrant: 'q1', plannedSec: 600, actualSec: 600, status: 'done', startedAt: 1000, endedAt: 1600 },
+            { id: 'p1', title: '休息', kind: 'shortBreak', quadrant: 'q1', plannedSec: 300, status: 'planned' },
+        ];
+        const created = createSameNamePlannedBlock(state, 'd1');
+        expect(created?.status).toBe('planned');
+        expect(state.tower.map((b) => b.title)).toEqual(['错题一', '休息', '错题二']);
+        expect(state.tower[2].plannedSec).toBe(600);
+
+        // Running block: numbering continues and the running block is untouched.
+        state.tower = [
+            { id: 'd2', title: '错题一', kind: 'focus', quadrant: 'q1', plannedSec: 600, actualSec: 600, status: 'done', startedAt: 2000, endedAt: 2600 },
+            { id: 'c1', title: '错题二', kind: 'focus', quadrant: 'q1', plannedSec: 600, status: 'current', startedAt: 3000 },
+        ];
+        const second = createSameNamePlannedBlock(state, 'c1');
+        expect(second?.title).toBe('错题三');
+        expect(second?.status).toBe('planned');
+        expect(state.tower.find((b) => b.id === 'c1')?.status).toBe('current');
+        expect(createSameNamePlannedBlock(state, 'missing')).toBeNull();
+    });
+
+    it('merges short done fragments into the lower neighbour and excludes them from numbering', () => {
+        const settings = createDefaultSettings();
+        settings.minRecordMin = 2;
+        const state = createEmptyState(Date.parse('2026-12-24T00:00:00'));
+        const base = Date.parse('2026-12-24T10:00:00');
+        state.tower = [
+            { id: 'a', title: '错题一', kind: 'focus', quadrant: 'q1', plannedSec: 1800, actualSec: 1800, status: 'done', startedAt: base, endedAt: base + 1800000, presetSeries: '错题', seriesOrder: 1 },
+            { id: 'tiny', title: '错题二', kind: 'focus', quadrant: 'q1', plannedSec: 1800, actualSec: 104, status: 'done', startedAt: base + 1900000, endedAt: base + 2004000, presetSeries: '错题', seriesOrder: 2 },
+            { id: 'b', title: '错题三', kind: 'focus', quadrant: 'q1', plannedSec: 1800, status: 'current', startedAt: base + 2100000, presetSeries: '错题', seriesOrder: 3 },
+        ];
+        compactPresetSeries(state);
+        normalizeMergedShortBlocks(state, settings);
+        compactPresetSeries(state);
+        expect(state.tower[1].mergedInto).toBe('a');
+        expect(state.tower[1].title).toBe('错题一');
+        expect(state.tower[2].title).toBe('错题二'); // number closed the gap
+        expect(createSameNamePlannedBlock(state, 'b')?.title).toBe('错题三');
+        compactPresetSeries(state);
+        normalizeMergedShortBlocks(state, settings);
+        expect(state.tower.filter((b) => b.id !== 'tiny' && b.presetSeries === '错题').map((b) => b.title)).toEqual(['错题一', '错题二', '错题三']);
     });
 
     it('normalizes imported preset series to contiguous numbers without touching archived history', () => {
