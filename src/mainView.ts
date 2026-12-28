@@ -1179,12 +1179,11 @@ export class FakeTimeView extends ItemView {
                 ? URGENT_COLOR
                 : current.block.kind === 'focus' ? quadrantColor(settings, current.block.quadrant) : BREAK_COLOR;
             if (current.block.openEnded) currentCard.addClass(isParallelHandling ? 'is-parallel-handling' : 'is-urgent-placeholder');
-            const timerRow = currentMain.createDiv({ cls: 'ft-current-timer-row' });
-            const timerEl = timerRow.createSpan({ cls: 'ft-current-timer' });
+            const timerEl = currentMain.createSpan({ cls: 'ft-current-timer' });
             this.live.currentTimer = timerEl;
-            const metaEl = timerRow.createSpan({ cls: 'ft-current-meta' });
+            const metaEl = currentMain.createSpan({ cls: 'ft-current-meta' });
             this.live.currentMeta = metaEl;
-            const progress = timerRow.createDiv({ cls: 'ft-current-progress' });
+            const progress = currentMain.createDiv({ cls: 'ft-current-progress' });
             const progressFill = progress.createDiv({ cls: 'ft-current-progress-fill' });
             this.live.currentProgress = progressFill;
             progressFill.setCssStyles({ backgroundColor: color });

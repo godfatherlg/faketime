@@ -223,12 +223,16 @@
 .ft-current-main {
     flex: 1;
     min-width: 180px;
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
+    display: grid;
+    grid-template-columns: auto auto minmax(70px, 1fr);
+    grid-template-rows: auto auto;
+    align-items: center;
+    gap: 4px 8px;
 }
 
 .ft-current-title {
+    grid-column: 1 / -1;
+    grid-row: 1;
     font-weight: 600;
     overflow-wrap: anywhere;
 }
@@ -239,13 +243,9 @@
     color: var(--text-muted);
 }
 
-.ft-current-timer-row {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-}
-
 .ft-current-timer {
+    grid-column: 1;
+    grid-row: 2;
     font-variant-numeric: tabular-nums;
     font-weight: 700;
     font-size: 0.95em;
@@ -253,13 +253,16 @@
 }
 
 .ft-current-meta {
+    grid-column: 2;
+    grid-row: 2;
     font-size: 0.78em;
     color: var(--text-muted);
     white-space: nowrap;
 }
 
 .ft-current-progress {
-    flex: 1;
+    grid-column: 3;
+    grid-row: 2;
     min-width: 70px;
     height: 6px;
     border-radius: 99px;
@@ -1976,10 +1979,6 @@
         flex-wrap: wrap;
         align-items: center;
         gap: 4px 8px;
-    }
-
-    .ft-current-timer-row {
-        display: contents;
     }
 
     .ft-current-title {
