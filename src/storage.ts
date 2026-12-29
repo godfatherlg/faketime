@@ -140,6 +140,7 @@ function normalizePreset(raw: unknown, usedIds: Set<string>): PresetBlock | null
     if (isTaskWeight(raw.weight)) {
         preset.weight = normalizeQuadrantWeight(raw.weight, quadrant);
     }
+    if (raw.addictive === true && quadrant === 'q4') preset.addictive = true;
     return preset;
 }
 
@@ -297,6 +298,7 @@ function normalizePoolBlock(raw: unknown, usedIds: Set<string>): PoolBlock | nul
         block.presetSeries = raw.presetSeries.trim().slice(0, 100);
         block.seriesOrder = typeof raw.seriesOrder === 'number' && Number.isFinite(raw.seriesOrder) ? raw.seriesOrder : 0;
     }
+    if (raw.addictive === true && block.quadrant === 'q4') block.addictive = true;
     return block;
 }
 
@@ -350,6 +352,7 @@ function normalizeTowerBlock(raw: unknown, usedIds: Set<string>, forceDone = fal
     if (typeof raw.mergedInto === 'string' && raw.mergedInto.trim()) {
         block.mergedInto = raw.mergedInto.trim().slice(0, 120);
     }
+    if (raw.addictive === true && block.quadrant === 'q4') block.addictive = true;
     if (status === 'done') {
         block.actualSec = Math.max(0, clampNumber(raw.actualSec, 0, 0, 48 * 3600));
         block.startedAt = typeof raw.startedAt === 'number' && Number.isFinite(raw.startedAt) ? raw.startedAt : undefined;

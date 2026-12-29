@@ -58,6 +58,7 @@ import {
     createSameNamePlannedBlock,
     normalizeMergedShortBlocks,
     canInterruptFocus,
+    canForceInterrupt,
     toChineseNumeral,
     updatePoolBlock,
     updatePlannedBlock,
@@ -1265,7 +1266,7 @@ describe('daily preset block numbering and compaction', () => {
         const urgentPreset = { title: '错题', minutes: 30, quadrant: 'q1' as const };
         const first = addPresetInstanceToPool(state, urgentPreset);
         startPoolBlock(state, first.id, at(9));
-        const q2 = addPoolBlock(state, { title: '插曲', minutes: 20, quadrant: 'q3' });
+        const q2 = addPoolBlock(state, { title: '插曲', minutes: 20, quadrant: 'q1' });
         const watch = addPoolToParallelWatch(state, q2.id, settings)!;
         pauseCurrent(state, at(9, 5));
         startParallelHandling(state, watch.id, at(9, 5));
@@ -1515,27 +1516,35 @@ describe('parallel watch (Q2/Q3 hung on eligible Q1/Q3 main) and completed edits
         return state;
     };
 
-    it('only urgent tasks (Q1/Q3) can join parallel watch, on any focus main', () => {
+    it('parallel watch uses the same level guard as interruption on any focus main', () => {
         const settings = createDefaultSettings();
         expect(settings.parallelIntervalMin).toBe(10);
         expect(settings.parallelReminderSound).toBe(true);
         for (const q of ['q1', 'q2', 'q3', 'q4'] as const) {
             const s = setupMain(q);
-            expect(parallelMainEligible(s.tower.find((b) => b.status === 'current'))).toEqual(['q1', 'q3']);
-            expect(canAddParallelWatch(s, 'q1')).toBe(true);
-            expect(canAddParallelWatch(s, 'q3')).toBe(true);
-            expect(canAddParallelWatch(s, 'q2')).toBe(false);
-            expect(canAddParallelWatch(s, 'q4')).toBe(false);
+            expect(parallelMainEligible(s.tower.find((b) => b.status === 'current'))).toEqual(['q1', 'q2', 'q3', 'q4']);
         }
+        const q1Main = setupMain('q1');
+        expect(canAddParallelWatch(q1Main, 'q1')).toBe(true);
+        expect(canAddParallelWatch(q1Main, 'q2')).toBe(false);
+        expect(canAddParallelWatch(q1Main, 'q3')).toBe(false);
+        expect(canAddParallelWatch(q1Main, 'q4')).toBe(false);
+        const q3Main = setupMain('q3');
+        expect(canAddParallelWatch(q3Main, 'q1')).toBe(true);
+        expect(canAddParallelWatch(q3Main, 'q2')).toBe(true);
+        expect(canAddParallelWatch(q3Main, 'q3')).toBe(true);
+        expect(canAddParallelWatch(q3Main, 'q4')).toBe(false);
         const idle = createEmptyState(at(9));
+        expect(canAddParallelWatch(idle, 'q1')).toBe(true);
+        expect(canAddParallelWatch(idle, 'q2')).toBe(true);
         expect(canAddParallelWatch(idle, 'q3')).toBe(true);
-        expect(canAddParallelWatch(idle, 'q2')).toBe(false);
+        expect(canAddParallelWatch(idle, 'q4')).toBe(true);
         void settings;
     });
 
     it('moves Q2/Q3 blocks from pool or planned queue into independent watched items and back', () => {
         const settings = createDefaultSettings();
-        const state = setupMain('q1');
+        const state = setupMain('q4');
         const q2 = addPoolBlock(state, { title: '市场调研', minutes: 30, quadrant: 'q3', noteLink: 'Notes/Plan.md' });
         const q3 = addPoolBlock(state, { title: '回消息', minutes: 15, quadrant: 'q3' });
         const q2Planned = schedulePoolBlock(state, addPoolBlock(state, { title: '写报告', minutes: 25, quadrant: 'q3' }).id)!;
@@ -1560,7 +1569,7 @@ describe('parallel watch (Q2/Q3 hung on eligible Q1/Q3 main) and completed edits
 
     it('accepts a custom reminder interval when adding a parallel watch', () => {
         const settings = createDefaultSettings();
-        const state = setupMain('q1');
+        const state = setupMain('q4');
         const q2 = addPoolBlock(state, { title: '自定义间隔', minutes: 30, quadrant: 'q3' });
         const watch = addPoolToParallelWatch(state, q2.id, settings, 7)!;
         expect(watch.intervalMs).toBe(7 * 60000);
@@ -1573,7 +1582,7 @@ describe('parallel watch (Q2/Q3 hung on eligible Q1/Q3 main) and completed edits
 
     it('ticks only while the hang relation is active, pauses on ineligible mains, and keeps per-watch cadence', () => {
         const settings = createDefaultSettings();
-        const state = setupMain('q1');
+        const state = setupMain('q4');
         const q2 = addPoolBlock(state, { title: '挂二', minutes: 30, quadrant: 'q3' });
         const q3 = addPoolBlock(state, { title: '挂三', minutes: 30, quadrant: 'q3' });
         const w2 = addPoolToParallelWatch(state, q2.id, settings)!;
@@ -1609,7 +1618,7 @@ describe('parallel watch (Q2/Q3 hung on eligible Q1/Q3 main) and completed edits
         expect(parallelWatchView(state, w2).eligible).toBe(false);
         expect(parallelWatchView(state, w3).eligible).toBe(false);
         // Due + repeat pulse cadence while active on Q1.
-        const s2 = setupMain('q1');
+        const s2 = setupMain('q4');
         const simpleQ2 = addPoolBlock(s2, { title: '循环', minutes: 30, quadrant: 'q3' });
         const watch = addPoolToParallelWatch(s2, simpleQ2.id, settings)!;
         updateParallelWatchInterval(s2, watch.id, 1);
@@ -1631,7 +1640,7 @@ describe('parallel watch (Q2/Q3 hung on eligible Q1/Q3 main) and completed edits
 
     it('handles a watched task as an open-ended segment, returns to paused urgent task, and resets or removes the watch', () => {
         const settings = createDefaultSettings();
-        const state = setupMain('q1', '紧急主任务');
+        const state = setupMain('q4', '紧急主任务');
         const q2 = addPoolBlock(state, { title: '市场调研', minutes: 30, quadrant: 'q3' });
         const watch = addPoolToParallelWatch(state, q2.id, settings)!;
         // Switch to handling: pause main (plugin does this), start open-ended parallel segment.
@@ -1655,7 +1664,7 @@ describe('parallel watch (Q2/Q3 hung on eligible Q1/Q3 main) and completed edits
         expect(resumed.title).toBe('紧急主任务');
         const summary = summarizeDoneBlocks(state.tower, settings, 20 * 60);
         expect(summary.quadrantSec.q3).toBe(180);
-        expect(summary.quadrantSec.q1).toBe(600);
+        expect(summary.quadrantSec.q4).toBe(600);
         // Final handling removes the watch and records the segment.
         pauseCurrent(state, at(9, 20));
         startParallelHandling(state, watch.id, at(9, 20));
@@ -1665,7 +1674,7 @@ describe('parallel watch (Q2/Q3 hung on eligible Q1/Q3 main) and completed edits
 
         // Reloading the plugin mid-handling resets runningSince to "now"; the
         // open-ended segment must still start at its real time and settle there.
-        const r = setupMain('q1', '主任务');
+        const r = setupMain('q4', '主任务');
         const rw = addPoolToParallelWatch(r, addPoolBlock(r, { title: '并行段', minutes: 30, quadrant: 'q3' }).id, settings)!;
         pauseCurrent(r, at(9, 10));
         startParallelHandling(r, rw.id, at(9, 10));
@@ -1677,7 +1686,7 @@ describe('parallel watch (Q2/Q3 hung on eligible Q1/Q3 main) and completed edits
         expect(settled.startedAt).toBe(at(9, 10));
         expect(settled.endedAt).toBe(at(9, 13));
         // Generic pause during handling records a temporary segment instead of pending classification.
-        const s2 = setupMain('q1');
+        const s2 = setupMain('q4');
         const watcher = addPoolToParallelWatch(s2, addPoolBlock(s2, { title: '通用打断', minutes: 10, quadrant: 'q3' }).id, settings)!;
         pauseCurrent(s2, at(9, 5));
         startParallelHandling(s2, watcher.id, at(9, 5));
@@ -1695,7 +1704,7 @@ describe('parallel watch (Q2/Q3 hung on eligible Q1/Q3 main) and completed edits
         expect(normalizeSettings({ parallelIntervalMin: 999 }).parallelIntervalMin).toBe(240);
         expect(normalizeSettings({ parallelReminderSound: 'no' }).parallelReminderSound).toBe(true);
         expect(normalizeSettings({}).parallelIntervalMin).toBe(10);
-        const state = setupMain('q1');
+        const state = setupMain('q4');
         const watch = addPoolToParallelWatch(state, addPoolBlock(state, { title: '间隔', minutes: 20, quadrant: 'q3' }).id, settings)!;
         updateParallelWatchInterval(state, watch.id, 3);
         const normalized = normalizeState(state, at(9, 5), settings);
@@ -1734,7 +1743,7 @@ describe('parallel watch (Q2/Q3 hung on eligible Q1/Q3 main) and completed edits
 
         // Midnight: watched task goes into carry-over, parallel cleared, handled segment archived.
         const mstate = createEmptyState(at(23, 50));
-        const main = addPoolBlock(mstate, { title: '夜间Q1', minutes: 30, quadrant: 'q1' });
+        const main = addPoolBlock(mstate, { title: '夜间Q4', minutes: 30, quadrant: 'q4' });
         startPoolBlock(mstate, main.id, at(23, 50));
         const wq = addPoolBlock(mstate, { title: '夜间Q2', minutes: 40, quadrant: 'q3' });
         const watch = addPoolToParallelWatch(mstate, wq.id, settings)!;
@@ -1749,7 +1758,7 @@ describe('parallel watch (Q2/Q3 hung on eligible Q1/Q3 main) and completed edits
         expect(archiveIfNeeded(mstate, settings, at(0, 10, 24))).toBe(true);
         expect(mstate.parallel).toEqual([]);
         expect(mstate.carryOver?.items.some((item) => item.title === '夜间Q2' && item.quadrant === 'q3')).toBe(true);
-        expect(mstate.carryOver?.items.some((item) => item.title.startsWith('夜间Q1'))).toBe(true);
+        expect(mstate.carryOver?.items.some((item) => item.title.startsWith('夜间Q4'))).toBe(true);
         expect(mstate.history).toHaveLength(1);
         expect(watch.handledCount).toBe(0);
     });
@@ -1828,7 +1837,7 @@ describe('five-band weights, daily color exclusion and same-source sync', () => 
     it('promotes a parallel watch to main when no current task is running', () => {
         const settings = createDefaultSettings();
         const state = createEmptyState(at(9));
-        const main = addPoolBlock(state, { title: '主任务', minutes: 30, quadrant: 'q1' });
+        const main = addPoolBlock(state, { title: '主任务', minutes: 30, quadrant: 'q4' });
         startPoolBlock(state, main.id, at(9));
         const q2 = addPoolBlock(state, { title: '并行', minutes: 25, quadrant: 'q3' });
         const watch = addPoolToParallelWatch(state, q2.id, settings)!;
@@ -1845,7 +1854,7 @@ describe('five-band weights, daily color exclusion and same-source sync', () => 
     it('caps parallel watches at 6 and drops sub-minute pause remainders', () => {
         const settings = createDefaultSettings();
         const state = createEmptyState(at(9));
-        const main = addPoolBlock(state, { title: '主任务', minutes: 30, quadrant: 'q1' });
+        const main = addPoolBlock(state, { title: '主任务', minutes: 30, quadrant: 'q4' });
         startPoolBlock(state, main.id, at(9));
         const watches = [];
         for (let i = 0; i < 7; i++) {
@@ -2032,7 +2041,7 @@ describe('five-band weights, daily color exclusion and same-source sync', () => 
     it('chains pause segments for waterway display and assigns parent chain to parallel teeth', () => {
         const settings = createDefaultSettings();
         const state = createEmptyState(at(9));
-        const main = addPoolBlock(state, { title: '主任务', minutes: 30, quadrant: 'q1' });
+        const main = addPoolBlock(state, { title: '主任务', minutes: 30, quadrant: 'q4' });
         const wq = addPoolBlock(state, { title: '并行任务', minutes: 20, quadrant: 'q3', weight: 0.5 });
         startPoolBlock(state, main.id, at(9));
         const watch = addPoolToParallelWatch(state, wq.id, settings)!;
@@ -2058,5 +2067,36 @@ describe('five-band weights, daily color exclusion and same-source sync', () => 
         const live = addPoolBlock(archiveState, { title: '今日任务', minutes: 10, quadrant: 'q2' });
         propagateSourceWeight(archiveState, live.sourceId!, 0.9);
         expect(archiveState.history[0].score).toBe(before);
+    });
+
+    it('Q4 addictive blocks force interruption of any main task, never parallel, and leave a left-channel remainder', () => {
+        const settings = createDefaultSettings();
+        const state = createEmptyState(at(9));
+        const main = addPoolBlock(state, { title: '重要', minutes: 30, quadrant: 'q1' });
+        startPoolBlock(state, main.id, at(9));
+        const smoke = addPoolBlock(state, { title: '抽烟', minutes: 6, quadrant: 'q4', addictive: true });
+        expect(canInterruptFocus(state, 'q4')).toBe(false);
+        expect(canForceInterrupt(state, smoke)).toBe(true);
+        expect(canAddParallelWatch(state, 'q4')).toBe(false);
+        expect(addPoolToParallelWatch(state, smoke.id, settings)).toBeNull();
+        expect(startPoolBlock(state, smoke.id, at(9, 5))).toBe(true);
+        const current = state.tower.find((b) => b.status === 'current')!;
+        expect(current.title).toBe('抽烟');
+        expect(current.addictive).toBe(true);
+        const remainder = state.tower.find((b) => b.status === 'planned' && b.continuationOf === main.id);
+        expect(remainder?.title).toBe('重要');
+    });
+
+    it('preset quadrant and addictive changes sync existing same-source pool cards immediately', () => {
+        const settings = createDefaultSettings();
+        const state = createEmptyState(at(9));
+        const preset = addPreset(settings, '抽烟', 5, 'q4', undefined, true);
+        const card = addPresetInstanceToPool(state, preset);
+        expect(card.addictive).toBe(true);
+        updatePreset(settings, preset.id, { minutes: 6, quadrant: 'q2' });
+        syncPresetSourceFields(state, `preset:${preset.id}`, '抽烟', '抽烟', 6, 'q2', false);
+        expect(state.pool[0].quadrant).toBe('q2');
+        expect(state.pool[0].remainingSec).toBe(360);
+        expect(state.pool[0].addictive).toBeUndefined();
     });
 });

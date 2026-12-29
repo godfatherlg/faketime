@@ -268,6 +268,11 @@ export default class FakeTimePlugin extends Plugin {
                 if (!this.unloaded) void this.syncSidebarView();
             });
         }
+        this.registerEvent(this.app.workspace.on('active-leaf-change', (leaf) => {
+            // A hidden sidebar view may have rendered with stale data; refresh it
+            // as soon as it becomes active so preset/settings edits show at once.
+            if (leaf?.view instanceof FakeTimeView) leaf.view.refresh();
+        }));
         this.registerEvent(this.app.workspace.on('layout-change', () => {
             if (this.sidebarLayoutTimer !== null) window.clearTimeout(this.sidebarLayoutTimer);
             this.sidebarLayoutTimer = window.setTimeout(() => {
@@ -714,7 +719,9 @@ export default class FakeTimePlugin extends Plugin {
     }
 
     private bindClockTabWidth(): void {
-        const onClick = (event: MouseEvent): void => {
+        // Single click activates the tab normally; double-clicking the clock icon
+        // toggles the right sidebar between its current and default width.
+        const onDoubleClick = (event: MouseEvent): void => {
             const target = event.target as HTMLElement | null;
             if (!target?.closest('.workspace-tab-header[data-type="faketime-view"] .workspace-tab-header-inner-icon')) return;
             const split = this.app.workspace.rightSplit as unknown as { setSize?: (size: number) => void } | null;
@@ -733,8 +740,8 @@ export default class FakeTimePlugin extends Plugin {
                 split.setSize(restore);
             }
         };
-        activeDocument.addEventListener('click', onClick, true);
-        this.register(() => activeDocument.removeEventListener('click', onClick, true));
+        activeDocument.addEventListener('dblclick', onDoubleClick, true);
+        this.register(() => activeDocument.removeEventListener('dblclick', onDoubleClick, true));
     }
 
     /** One document-level Space / Ctrl+Z handler for every faketime view (sidebar or main). */
@@ -853,7 +860,7 @@ export default class FakeTimePlugin extends Plugin {
         }
     }
 
-    async addPoolBlock(input: { title: string; minutes: number; quadrant: Quadrant; noteLink?: string; weight?: number }): Promise<PoolBlock> {
+    async addPoolBlock(input: { title: string; minutes: number; quadrant: Quadrant; noteLink?: string; weight?: number; addictive?: boolean }): Promise<PoolBlock> {
         const block = engineAddPoolBlock(this.state, input);
         await this.commit();
         return block;
@@ -959,7 +966,7 @@ export default class FakeTimePlugin extends Plugin {
     }
 
     async addPresetBlock(
-        preset: { title: string; minutes: number; quadrant: Quadrant },
+        preset: { title: string; minutes: number; quadrant: Quadrant; addictive?: boolean },
         quadrant?: Quadrant,
         minutesOverride?: number,
     ): Promise<void> {
@@ -971,7 +978,7 @@ export default class FakeTimePlugin extends Plugin {
     }
 
     async addPresetToTower(
-        preset: { title: string; minutes: number; quadrant: Quadrant },
+        preset: { title: string; minutes: number; quadrant: Quadrant; addictive?: boolean },
         position?: number,
         minutesOverride?: number,
     ): Promise<void> {
@@ -1002,7 +1009,7 @@ export default class FakeTimePlugin extends Plugin {
         }
     }
 
-    async updatePoolBlock(id: string, patch: { title?: string; minutes?: number; quadrant?: Quadrant; noteLink?: string; weight?: number }): Promise<void> {
+    async updatePoolBlock(id: string, patch: { title?: string; minutes?: number; quadrant?: Quadrant; noteLink?: string; weight?: number; addictive?: boolean }): Promise<void> {
         const sourceId = this.state.pool.find((block) => block.id === id)?.sourceId;
         engineUpdatePoolBlock(this.state, id, patch);
         if (patch.weight !== undefined) this.syncPresetSource(sourceId, patch.weight);
@@ -1629,14 +1636,14 @@ export default class FakeTimePlugin extends Plugin {
         if ('sidebarView' in patch) await this.syncSidebarView();
     }
 
-    async addPreset(title: string, minutes: number, quadrant: Quadrant = 'q2', weight?: number): Promise<void> {
-        engineAddPreset(this.settings, title, minutes, quadrant, weight);
+    async addPreset(title: string, minutes: number, quadrant: Quadrant = 'q2', weight?: number, addictive?: boolean): Promise<void> {
+        engineAddPreset(this.settings, title, minutes, quadrant, weight, addictive);
         await this.commit();
     }
 
     async updatePreset(
         id: string,
-        patch: { title?: string; minutes?: number; quadrant?: Quadrant; weight?: number },
+        patch: { title?: string; minutes?: number; quadrant?: Quadrant; weight?: number; addictive?: boolean },
     ): Promise<void> {
         const previous = this.settings.presets.find((preset) => preset.id === id);
         const oldTitle = previous?.title;
@@ -1651,6 +1658,8 @@ export default class FakeTimePlugin extends Plugin {
             oldTitle,
             updated?.title,
             updated && oldMinutes !== updated.minutes ? updated.minutes : undefined,
+            updated?.quadrant,
+            updated?.addictive,
         );
         if (patch.weight !== undefined) enginePropagateSourceWeight(this.state, sourceId, patch.weight);
         await this.commit();

@@ -12,6 +12,8 @@ export interface PresetBlock {
     quadrant: Quadrant;
     /** Optional custom task weight (0–1); also determines the quadrant. */
     weight?: number;
+    /** Q4 addictive block: forces an interruption of any main task, never parallel. */
+    addictive?: boolean;
 }
 
 /** An unscheduled block waiting in one of the four quadrants. */
@@ -25,6 +27,8 @@ export interface PoolBlock {
     doneSec: number;
     /** Optional custom task weight (0–1); also determines the quadrant. */
     weight?: number;
+    /** Q4 addictive block: forces an interruption of any main task, never parallel. */
+    addictive?: boolean;
     /** Shared origin id: preset-derived cards and split continuations keep the same sourceId. */
     sourceId?: string;
     /** Task chain identity kept across pause/resume. */
@@ -108,6 +112,8 @@ export interface TowerBlock {
     continuationOf?: string;
     /** Tiny done fragment merged into an adjacent full-size block (shares its name/series). */
     mergedInto?: string;
+    /** Q4 addictive block: forces an interruption of any main task, never parallel. */
+    addictive?: boolean;
 }
 
 export interface DayRecord {

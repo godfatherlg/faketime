@@ -2,6 +2,8 @@
  * Open the dedicated UI-test vault and clear Obsidian's first-run trust modal.
  * Usage: node scripts/test-obsidian-open.mjs <port> <vault-path>
  */
+import { PLACE_ON_SECONDARY_JS, cacheSecondaryDisplay } from './secondary-display.mjs';
+
 const port = process.argv[2] ?? '9222';
 const vaultPath = process.argv[3] ?? 'F:\\OBtest\\test';
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -67,25 +69,13 @@ async function readState() {
     }
 }
 
-async function maximizeWindow() {
+async function placeOnSecondary() {
     const page = await getPage();
     const { ws, evaluate } = await connect(page);
     try {
-        return await evaluate(`(() => {
-            const win = require('electron').remote.getCurrentWindow();
-            win.maximize();
-            return win.isMaximized();
-        })()`);
-    } finally {
-        ws.close();
-    }
-}
-
-async function isMaximized() {
-    const page = await getPage();
-    const { ws, evaluate } = await connect(page);
-    try {
-        return await evaluate(`require('electron').remote.getCurrentWindow().isMaximized()`);
+        const result = await evaluate(PLACE_ON_SECONDARY_JS);
+        cacheSecondaryDisplay(result);
+        return result?.onSecondary === true;
     } finally {
         ws.close();
     }
@@ -128,7 +118,7 @@ async function openVault() {
 
 let opened = false;
 let trusted = false;
-let maximized = false;
+let onSecondary = false;
 let finalState = null;
 
 for (let attempt = 0; attempt < 35; attempt++) {
@@ -136,12 +126,11 @@ for (let attempt = 0; attempt < 35; attempt++) {
     try {
         state = await readState();
     } catch {
-        await sleep(1000);
+        try { onSecondary = await placeOnSecondary(); } catch { }
+        await sleep(250);
         continue;
     }
-    if (!maximized) {
-        try { maximized = await maximizeWindow(); } catch { }
-    }
+    try { onSecondary = await placeOnSecondary(); } catch { }
     if (state.fake) {
         finalState = state;
         break;
@@ -156,23 +145,19 @@ for (let attempt = 0; attempt < 35; attempt++) {
         await sleep(1800);
         continue;
     }
-    await sleep(1000);
+    await sleep(250);
 }
 
 if (!finalState) throw new Error('faketime did not load in the test vault');
-await sleep(1200);
-maximized = false;
-for (let attempt = 0; attempt < 3; attempt++) {
-    try { await maximizeWindow(); } catch { }
-    await sleep(600);
-    try {
-        if (await isMaximized()) { maximized = true; break; }
-    } catch { }
+await sleep(1500);
+for (let attempt = 0; attempt < 4; attempt++) {
+    try { onSecondary = await placeOnSecondary(); } catch { }
+    await sleep(800);
 }
 console.log(JSON.stringify({
     title: finalState.title,
     version: finalState.version,
     opened,
     trusted,
-    maximized,
+    onSecondary,
 }, null, 2));

@@ -2720,3 +2720,25 @@
     overflow: hidden;
     text-overflow: ellipsis;
 }
+
+.ft-addictive-tag {
+    font-size: 0.68em;
+    font-weight: 700;
+    color: var(--text-on-accent, #fff);
+    background: var(--color-red, #e05252);
+    border-radius: 4px;
+    padding: 0 4px;
+    line-height: 1.4;
+    white-space: nowrap;
+    margin-left: 4px;
+}
+.faketime-preset-addictive-wrap {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    font-size: 0.85em;
+    white-space: nowrap;
+}
+.faketime-preset-addictive-wrap.is-hidden {
+    display: none;
+}

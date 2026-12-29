@@ -60,7 +60,11 @@ if (Test-Path $configPath) {
         $isWanted = $entryPath -ieq $wanted
         $entry | Add-Member -NotePropertyName open -NotePropertyValue $isWanted -Force
     }
-    $config | ConvertTo-Json -Depth 8 | Set-Content $configPath -Encoding UTF8
+    # Write UTF-8 WITHOUT BOM: PowerShell 5.1's -Encoding UTF8 adds a BOM that
+    # makes Obsidian treat the vault registry as invalid, re-register the vault
+    # with a new random id, and show the "信任仓库作者" prompt every launch.
+    $json = $config | ConvertTo-Json -Depth 8
+    [System.IO.File]::WriteAllText($configPath, $json, (New-Object System.Text.UTF8Encoding($false)))
 }
 
 $helper = Join-Path $repo 'scripts\test-obsidian-open.mjs'
@@ -76,30 +80,12 @@ try {
     }
 } catch { }
 
-$obsidian = 'C:\Program Files\Obsidian\Obsidian.exe'
-if (-not (Test-Path $obsidian)) { throw "Obsidian not found: $obsidian" }
-$previousAppData = $env:APPDATA
-$env:APPDATA = $roaming
-try {
-    Start-Process $obsidian -ArgumentList "--remote-debugging-port=$Port", "--user-data-dir=$userData" | Out-Null
-} finally {
-    $env:APPDATA = $previousAppData
-}
-
-$ready = $false
-for ($attempt = 0; $attempt -lt 40; $attempt++) {
-    Start-Sleep -Seconds 1
-    try {
-        $pages = Invoke-RestMethod "http://127.0.0.1:$Port/json/list" -TimeoutSec 1
-        if ($pages) { $ready = $true; break }
-    } catch { }
-}
-if (-not $ready) { throw "Obsidian did not expose CDP on port $Port" }
-
-if (Test-Path $helper) {
-    & node $helper $Port $VaultPath
-    if ($LASTEXITCODE -ne 0) { throw "The test vault did not open or faketime did not load (node exit $LASTEXITCODE)." }
-}
+# Launch with windowsHide so the first frame never paints on the primary
+# monitor, move every window to the secondary monitor, then show them.
+$launcher = Join-Path $repo 'scripts\launch-test-obsidian.mjs'
+if (-not (Test-Path $launcher)) { throw "Launcher missing: $launcher" }
+& node $launcher $Port $VaultPath
+if ($LASTEXITCODE -ne 0) { throw "The test vault did not open or faketime did not load (node exit $LASTEXITCODE)." }
 Write-Output "CDP: http://127.0.0.1:$Port"
 Write-Output "Vault: $VaultPath"
 Write-Output "Profile: $ProfileRoot"

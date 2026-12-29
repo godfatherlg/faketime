@@ -58,23 +58,25 @@ function parallelIntervalMs(settings: Settings): number {
 
 /** Only urgent tasks (Q1 / Q3) can be hung as parallel watches. */
 export const URGENT_QUADRANTS: Quadrant[] = ['q1', 'q3'];
+const QUADRANT_RANK: Record<Quadrant, number> = { q1: 1, q2: 2, q3: 3, q4: 4 };
 
-/** Which quadrants may be handled on the current main task (urgency only). */
-export function parallelMainEligible(current: TowerBlock | null | undefined): ParallelQuadrant[] {
+/** Which quadrants may be handled alongside the current main task (all four). */
+export function parallelMainEligible(current: TowerBlock | null | undefined): Quadrant[] {
     if (!current || current.status !== 'current' || current.kind !== 'focus' || current.openEnded || current.parallelWatchId) return [];
-    return ['q1', 'q3'];
+    return QUADRANTS;
 }
 
 export const MAX_PARALLEL_WATCHES = 6;
 
+/** Parallel watches follow the same level guard as interruptions: same or higher rank than the blocker. */
 export function canAddParallelWatch(state: FtState, quadrant: Quadrant): boolean {
-    if (!URGENT_QUADRANTS.includes(quadrant)) return false;
+    if (!QUADRANTS.includes(quadrant)) return false;
     if ((state.parallel ?? []).length >= MAX_PARALLEL_WATCHES) return false;
+    const blocker = blockingQuadrant(state);
+    if (blocker && QUADRANT_RANK[quadrant] > QUADRANT_RANK[blocker]) return false;
     const current = state.tower.find((block) => block.status === 'current');
     return parallelMainEligible(current).includes(quadrant) || !current;
 }
-
-const QUADRANT_RANK: Record<Quadrant, number> = { q1: 1, q2: 2, q3: 3, q4: 4 };
 
 /**
  * The graded task currently holding focus: the active focus block, or the
@@ -93,6 +95,11 @@ export function canInterruptFocus(state: FtState, quadrant: Quadrant | undefined
     const blocker = blockingQuadrant(state);
     if (!blocker || !quadrant) return true;
     return QUADRANT_RANK[quadrant] <= QUADRANT_RANK[blocker];
+}
+
+/** Q4 addictive blocks ignore the level guard and can always interrupt any main task. */
+export function canForceInterrupt(state: FtState, block: { quadrant?: Quadrant; addictive?: boolean }): boolean {
+    return Boolean(block.addictive) || canInterruptFocus(state, block.quadrant);
 }
 
 export type ParallelWatchPhase = 'handling' | 'waiting' | 'due' | 'active';
@@ -162,7 +169,7 @@ function nextParallelLane(state: FtState): number {
 export function addPoolToParallelWatch(state: FtState, poolId: string, settings: Settings, intervalMin?: number): ParallelWatch | null {
     const block = state.pool.find((item) => item.id === poolId);
     if (!block) return null;
-    if (block.quadrant !== 'q2' && block.quadrant !== 'q3') return null;
+    if (block.addictive) return null;
     if (!canAddParallelWatch(state, block.quadrant)) return null;
     state.pool = state.pool.filter((item) => item.id !== poolId);
     const watch = makeParallelWatch(
@@ -183,12 +190,12 @@ export function addPlannedToParallelWatch(state: FtState, plannedId: string, set
     const index = planned.findIndex((block) => block.id === plannedId);
     if (index < 0) return null;
     const block = planned[index];
-    if (block.kind !== 'focus' || (block.quadrant !== 'q2' && block.quadrant !== 'q3')) return null;
-    if (!canAddParallelWatch(state, block.quadrant)) return null;
+    if (block.kind !== 'focus' || block.addictive) return null;
+    if (!canAddParallelWatch(state, block.quadrant ?? 'q1')) return null;
     planned.splice(index, 1);
     state.tower = joinTower(done, current, planned);
     const watch = makeParallelWatch(
-        { title: block.title, quadrant: block.quadrant, noteLink: block.noteLink, weight: block.weight, sourceId: block.sourceId },
+        { title: block.title, quadrant: block.quadrant ?? 'q1', noteLink: block.noteLink, weight: block.weight, sourceId: block.sourceId },
         block.plannedSec,
         Math.max(0, block.doneSec ?? 0),
         settings,
@@ -219,10 +226,14 @@ export function syncPresetSourceFields(
     oldTitle: string | undefined,
     newTitle: string | undefined,
     newMinutes?: number,
+    newQuadrant?: Quadrant,
+    newAddictive?: boolean,
 ): void {
     const rename = Boolean(oldTitle && newTitle && oldTitle !== newTitle);
     const price = typeof newMinutes === 'number' && Number.isFinite(newMinutes) && newMinutes >= 1;
-    if (!rename && !price) return;
+    const move = Boolean(newQuadrant && QUADRANTS.includes(newQuadrant));
+    const addictive = newAddictive === true && newQuadrant === 'q4';
+    if (!rename && !price && !move && !addictive) return;
     const applyTitle = (item: { title: string; presetSeries?: string }): void => {
         if (!rename || !oldTitle || !newTitle) return;
         if (item.presetSeries !== oldTitle) return;
@@ -236,14 +247,27 @@ export function syncPresetSourceFields(
         if (price) {
             block.remainingSec = Math.max(1, Math.round(newMinutes * 60));
         }
+        if (move) block.quadrant = newQuadrant!;
+        if (newAddictive !== undefined) {
+            if (addictive) block.addictive = true;
+            else delete block.addictive;
+        } else if (move && newQuadrant !== 'q4') {
+            delete block.addictive;
+        }
     }
     for (const block of state.tower) {
         if (block.kind !== 'focus') continue;
         if (block.sourceId !== sourceId && block.presetSeries !== oldTitle) continue;
         applyTitle(block);
-        if (price && block.status === 'planned') {
-            const done = Math.max(0, block.doneSec ?? 0);
-            block.plannedSec = Math.max(1, Math.round(newMinutes * 60) - done);
+        if (block.status === 'planned') {
+            if (price) {
+                const done = Math.max(0, block.doneSec ?? 0);
+                block.plannedSec = Math.max(1, Math.round(newMinutes * 60) - done);
+            }
+            if (move) block.quadrant = newQuadrant!;
+            if (newAddictive === undefined || !addictive) {
+                if (move && newQuadrant !== 'q4') delete block.addictive;
+            } else block.addictive = true;
         }
     }
 }
@@ -530,7 +554,7 @@ export function schedulePoolBlock(state: FtState, poolId: string, position?: num
 
 export function addPoolBlock(
     state: FtState,
-    input: { title: string; minutes: number; quadrant: Quadrant; presetId?: string; noteLink?: string; presetSeries?: string; seriesOrder?: number; weight?: number; sourceId?: string; chainId?: string },
+    input: { title: string; minutes: number; quadrant: Quadrant; presetId?: string; noteLink?: string; presetSeries?: string; seriesOrder?: number; weight?: number; sourceId?: string; chainId?: string; addictive?: boolean },
 ): PoolBlock {
     const title = input.title.trim();
     const minutes = Number.isFinite(input.minutes) ? Math.min(1440, Math.max(1, Math.round(input.minutes))) : 25;
@@ -548,6 +572,7 @@ export function addPoolBlock(
         chainId: input.chainId ?? uid('ch'),
         ...(noteLink ? { noteLink } : {}),
         ...(input.presetSeries ? { presetSeries: input.presetSeries, seriesOrder: input.seriesOrder ?? 0 } : {}),
+        ...(quadrant === 'q4' && input.addictive ? { addictive: true } : {}),
     };
     state.pool.push(block);
     return block;
@@ -556,7 +581,7 @@ export function addPoolBlock(
 export function updatePoolBlock(
     state: FtState,
     id: string,
-    patch: { title?: string; minutes?: number; quadrant?: Quadrant; noteLink?: string; weight?: number },
+    patch: { title?: string; minutes?: number; quadrant?: Quadrant; noteLink?: string; weight?: number; addictive?: boolean },
 ): PoolBlock | null {
     const block = state.pool.find((item) => item.id === id);
     if (!block) return null;
@@ -574,6 +599,7 @@ export function updatePoolBlock(
     if (patch.quadrant && QUADRANTS.includes(patch.quadrant) && patch.quadrant !== block.quadrant) {
         block.quadrant = patch.quadrant;
         if (block.weight !== undefined && !weightInQuadrantBand(block.weight, block.quadrant)) delete block.weight;
+        if (block.quadrant !== 'q4') delete block.addictive;
     }
     if (weightInQuadrantBand(patch.weight, block.quadrant)) {
         const w = Math.round(patch.weight! * 100) / 100;
@@ -585,6 +611,10 @@ export function updatePoolBlock(
         const link = cleanLink(patch.noteLink);
         if (link) block.noteLink = link;
         else delete block.noteLink;
+    }
+    if ('addictive' in patch) {
+        if (patch.addictive && block.quadrant === 'q4') block.addictive = true;
+        else delete block.addictive;
     }
     return block;
 }
@@ -615,10 +645,11 @@ export function toChineseNumeral(value: number): string {
     return out.replace(/^一十/, '十');
 }
 
-function seriesProps(source: { presetSeries?: string; seriesOrder?: number }): { presetSeries?: string; seriesOrder?: number } {
-    return source.presetSeries
-        ? { presetSeries: source.presetSeries, seriesOrder: source.seriesOrder ?? 0 }
-        : {};
+function seriesProps(source: { presetSeries?: string; seriesOrder?: number; addictive?: boolean }): { presetSeries?: string; seriesOrder?: number; addictive?: boolean } {
+    return {
+        ...(source.presetSeries ? { presetSeries: source.presetSeries, seriesOrder: source.seriesOrder ?? 0 } : {}),
+        ...(source.addictive ? { addictive: true } : {}),
+    };
 }
 
 function nextSeriesOrder(state: FtState, series: string): number {
@@ -788,17 +819,19 @@ export function normalizeMergedShortBlocks(state: FtState, settings: Settings): 
 /** Add one preset instance to a quadrant pool with today's next number in that series. */
 export function addPresetInstanceToPool(
     state: FtState,
-    preset: { id?: string; title: string; minutes: number; quadrant: Quadrant; weight?: number },
+    preset: { id?: string; title: string; minutes: number; quadrant: Quadrant; weight?: number; addictive?: boolean },
     targetQuadrant?: Quadrant,
 ): PoolBlock {
     const series = preset.title.trim() || 'Untitled';
+    const quadrant = targetQuadrant ?? preset.quadrant;
     const block = addPoolBlock(state, {
         title: series,
         minutes: preset.minutes,
-        quadrant: targetQuadrant ?? preset.quadrant,
+        quadrant,
         presetSeries: series,
         seriesOrder: nextSeriesOrder(state, series),
         ...(isTaskWeight(preset.weight) ? { weight: preset.weight } : {}),
+        ...(preset.addictive && quadrant === 'q4' ? { addictive: true } : {}),
         ...(preset.id ? { sourceId: `preset:${preset.id}` } : {}),
     });
     compactPresetSeries(state);
@@ -1227,7 +1260,7 @@ export function classifyUrgentBlock(
 export function startPoolBlock(state: FtState, poolId: string, now: number): boolean {
     const poolIndex = state.pool.findIndex((block) => block.id === poolId);
     if (poolIndex < 0) return false;
-    if (!canInterruptFocus(state, state.pool[poolIndex].quadrant)) return false;
+    if (!canForceInterrupt(state, state.pool[poolIndex])) return false;
     const [poolBlock] = state.pool.splice(poolIndex, 1);
     if (state.tower.some((block) => block.status === 'current')) pauseCurrentInternal(state, now);
     const { done, planned } = splitTower(state.tower);
@@ -1256,7 +1289,7 @@ export function startPoolBlock(state: FtState, poolId: string, now: number): boo
 export function startTowerBlock(state: FtState, id: string, now: number): boolean {
     const target = state.tower.find((block) => block.id === id && block.status === 'planned');
     if (!target) return false;
-    if (!canInterruptFocus(state, target.quadrant)) return false;
+    if (!canForceInterrupt(state, target)) return false;
     if (state.tower.some((block) => block.status === 'current')) pauseCurrentInternal(state, now);
     const { done, planned } = splitTower(state.tower);
     const index = planned.findIndex((block) => block.id === id);
@@ -2188,6 +2221,7 @@ export function addPreset(
     minutes: number,
     quadrant: Quadrant = 'q1',
     weight?: number,
+    addictive?: boolean,
 ): PresetBlock {
     const preset: PresetBlock = {
         id: uid('pre'),
@@ -2195,6 +2229,7 @@ export function addPreset(
         minutes: Math.min(1440, Math.max(1, Math.round(Number.isFinite(minutes) ? minutes : 25))),
         quadrant,
     };
+    if (addictive && quadrant === 'q4') preset.addictive = true;
     if (weightInQuadrantBand(weight, quadrant)) {
         preset.weight = Math.round(weight! * 100) / 100;
     }
@@ -2205,7 +2240,7 @@ export function addPreset(
 export function updatePreset(
     settings: Settings,
     id: string,
-    patch: { title?: string; minutes?: number; quadrant?: Quadrant; weight?: number },
+    patch: { title?: string; minutes?: number; quadrant?: Quadrant; weight?: number; addictive?: boolean },
 ): boolean {
     const preset = settings.presets.find((item) => item.id === id);
     if (!preset) return false;
@@ -2219,6 +2254,10 @@ export function updatePreset(
     }
     if (weightInQuadrantBand(patch.weight, preset.quadrant)) {
         preset.weight = Math.round(patch.weight! * 100) / 100;
+    }
+    if ('addictive' in patch) {
+        if (patch.addictive && preset.quadrant === 'q4') preset.addictive = true;
+        else delete preset.addictive;
     }
     return true;
 }
