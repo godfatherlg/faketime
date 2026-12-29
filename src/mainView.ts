@@ -1540,14 +1540,25 @@ export class FakeTimeView extends ItemView {
         const elapsedSec = elapsedDaySec(Date.now());
         const summary = summarizeDoneBlocks(this.plugin.state.tower, settings, elapsedSec);
         const standard = standardTargetScore(settings);
+        // Left: average weight actually earned over elapsed time today
+        // (elapsedMin * achievedWeight = current score).
+        // Right: weight needed over the remaining minutes until midnight
+        // to reach the 24h standard target.
+        const elapsedMin = elapsedSec / 60;
+        const achieved = elapsedMin > 0 ? summary.score / elapsedMin : null;
         const required = standard > 0 ? requiredWeightToTarget(summary.score, standard, elapsedSec) : null;
         const afterTower = standard > 0
             ? requiredWeightToTarget(summary.score + this.towerRemainingScore(settings), standard, elapsedSec)
             : null;
         const rightColor = required !== null ? requiredWeightColor(required, settings) : null;
-        const weightText = required === null
+        const weightText = achieved === null || required === null
             ? '—'
-            : afterTower === null ? required.toFixed(2) : `${required.toFixed(2)} / ${afterTower.toFixed(2)}`;
+            : `${achieved.toFixed(2)} / ${required.toFixed(2)}`;
+        const weightTip = ttf('Earned weight {achieved} (score ÷ elapsed time); needed weight {required} (remaining points ÷ remaining time); after tower {after}', {
+            achieved: achieved === null ? '—' : achieved.toFixed(2),
+            required: required === null ? '—' : required.toFixed(2),
+            after: afterTower === null ? '—' : afterTower.toFixed(2),
+        });
         if (!compact) {
             row.createSpan({
                 cls: 'ft-mix-score',
@@ -1573,7 +1584,8 @@ export class FakeTimeView extends ItemView {
         fill.setCssStyles({ width: `${pct}%`, backgroundColor: summary.mixedColor ?? '#9aa0a6' });
         row.createSpan({
             cls: 'ft-mix-required',
-            text: compact ? weightText : ttf('Required weight {weight}', { weight: weightText }),
+            attr: { 'data-tip': weightTip },
+            text: compact ? weightText : ttf('Weight achieved / required {weight}', { weight: weightText }),
         });
     }
 

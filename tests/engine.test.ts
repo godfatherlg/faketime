@@ -58,6 +58,8 @@ import {
     createSameNamePlannedBlock,
     normalizeMergedShortBlocks,
     canInterruptFocus,
+    interruptAdvisory,
+    parallelAdvisory,
     canForceInterrupt,
     toChineseNumeral,
     updatePoolBlock,
@@ -155,12 +157,12 @@ describe('tower and pool flow', () => {
 
     it('resumes the auto-paused remainder from the first planned slot and keeps the queue in order', () => {
         const state = createEmptyState(at(9));
-        const a = addPoolBlock(state, { title: 'A', minutes: 30, quadrant: 'q2' });
+        const a = addPoolBlock(state, { title: 'A', minutes: 30, quadrant: 'q4' });
         startPoolBlock(state, a.id, at(9));
         const b = addPoolBlock(state, { title: 'B', minutes: 20, quadrant: 'q1' });
         startPoolBlock(state, b.id, at(9, 5));
         const aRemainder = state.tower.find((block) => block.title === 'A' && block.status === 'planned')!;
-        // Lower quadrant cannot interrupt the Q1 task currently running.
+        // Non-addictive Q4 cannot interrupt the Q1 task currently running.
         expect(startTowerBlock(state, aRemainder.id, at(9, 15))).toBe(false);
         completeCurrent(state, at(9, 15));
         expect(startTowerBlock(state, aRemainder.id, at(9, 15))).toBe(true);
@@ -1329,6 +1331,19 @@ describe('daily preset block numbering and compaction', () => {
         expect(second?.status).toBe('planned');
         expect(state.tower.find((b) => b.id === 'c1')?.status).toBe('current');
         expect(createSameNamePlannedBlock(state, 'missing')).toBeNull();
+
+        // Legacy duplicate seriesOrder values are compacted so the next
+        // same-name block always gets a distinct number.
+        state.tower = [
+            { id: 'l1', title: '错题一', kind: 'focus', quadrant: 'q1', plannedSec: 600, actualSec: 600, status: 'done', startedAt: 1000, endedAt: 1600, presetSeries: '错题', seriesOrder: 1 },
+            { id: 'l2', title: '错题一', kind: 'focus', quadrant: 'q1', plannedSec: 600, actualSec: 600, status: 'done', startedAt: 1700, endedAt: 2300, presetSeries: '错题', seriesOrder: 1, continuationOf: 'l1' },
+            { id: 'l3', title: '错题一', kind: 'focus', quadrant: 'q1', plannedSec: 600, actualSec: 600, status: 'done', startedAt: 2400, endedAt: 3000, presetSeries: '错题', seriesOrder: 1 },
+        ];
+        const third = createSameNamePlannedBlock(state, 'l2');
+        expect(third?.title).toBe('错题三');
+        expect(state.tower.filter(b => b.presetSeries === '错题').map(b => [b.title, b.seriesOrder])).toEqual([
+            ['错题一', 1], ['错题一', 1], ['错题二', 2], ['错题三', 3],
+        ]);
     });
 
     it('merges short done fragments into the lower neighbour and excludes them from numbering', () => {
@@ -1516,7 +1531,7 @@ describe('parallel watch (Q2/Q3 hung on eligible Q1/Q3 main) and completed edits
         return state;
     };
 
-    it('parallel watch uses the same level guard as interruption on any focus main', () => {
+    it('Q1/Q2/Q3 can all parallel mutually; non-addictive Q4 stays blocked', () => {
         const settings = createDefaultSettings();
         expect(settings.parallelIntervalMin).toBe(10);
         expect(settings.parallelReminderSound).toBe(true);
@@ -1524,16 +1539,13 @@ describe('parallel watch (Q2/Q3 hung on eligible Q1/Q3 main) and completed edits
             const s = setupMain(q);
             expect(parallelMainEligible(s.tower.find((b) => b.status === 'current'))).toEqual(['q1', 'q2', 'q3', 'q4']);
         }
-        const q1Main = setupMain('q1');
-        expect(canAddParallelWatch(q1Main, 'q1')).toBe(true);
-        expect(canAddParallelWatch(q1Main, 'q2')).toBe(false);
-        expect(canAddParallelWatch(q1Main, 'q3')).toBe(false);
-        expect(canAddParallelWatch(q1Main, 'q4')).toBe(false);
-        const q3Main = setupMain('q3');
-        expect(canAddParallelWatch(q3Main, 'q1')).toBe(true);
-        expect(canAddParallelWatch(q3Main, 'q2')).toBe(true);
-        expect(canAddParallelWatch(q3Main, 'q3')).toBe(true);
-        expect(canAddParallelWatch(q3Main, 'q4')).toBe(false);
+        for (const main of ['q1', 'q2', 'q3'] as const) {
+            const s = setupMain(main);
+            for (const incoming of ['q1', 'q2', 'q3'] as const) {
+                expect(canAddParallelWatch(s, incoming)).toBe(true);
+            }
+            expect(canAddParallelWatch(s, 'q4')).toBe(false);
+        }
         const idle = createEmptyState(at(9));
         expect(canAddParallelWatch(idle, 'q1')).toBe(true);
         expect(canAddParallelWatch(idle, 'q2')).toBe(true);
@@ -1631,6 +1643,11 @@ describe('parallel watch (Q2/Q3 hung on eligible Q1/Q3 main) and completed edits
         watch.pulseRemainingMs = 1000;
         const pulse = tickParallelWatches(s2, dueAt + 1000, dueAt, settings);
         expect(pulse.pulseEvents).toHaveLength(1);
+        expect(watch.pulseRemainingMs).toBe(60000);
+        // Becoming eligible again after handling starts a fresh interval without an immediate beep.
+        watch.eligible = false;
+        const reeligible = tickParallelWatches(s2, dueAt + 2000, dueAt + 1000, settings);
+        expect(reeligible.pulseEvents).toHaveLength(0);
         expect(watch.pulseRemainingMs).toBe(60000);
         // Long gaps (sleep) do not advance timers.
         const beforeGap = watch.pulseRemainingMs;
@@ -1897,29 +1914,49 @@ describe('five-band weights, daily color exclusion and same-source sync', () => 
         expect(colorAt('q4', 0.2)).toBe('#9ecae1');
     });
 
-    it('gates focus switching by quadrant band and keeps pause from inserting lower bands', () => {
+    it('Q1/Q2/Q3 can all mutually interrupt while non-addictive Q4 stays blocked', () => {
         const state = createEmptyState(at(9));
         const q1 = addPoolBlock(state, { title: '重要紧急', minutes: 30, quadrant: 'q1', weight: 0.81 });
         startPoolBlock(state, q1.id, at(9));
         const q1Higher = addPoolBlock(state, { title: '同级更高权重', minutes: 10, quadrant: 'q1', weight: 1 });
         const q2 = addPoolBlock(state, { title: '重要不紧急', minutes: 10, quadrant: 'q2' });
         const q3 = addPoolBlock(state, { title: '紧急不重要', minutes: 10, quadrant: 'q3' });
+        const q4 = addPoolBlock(state, { title: '不重要不紧急', minutes: 10, quadrant: 'q4' });
         expect(canInterruptFocus(state, 'q1')).toBe(true);
-        expect(canInterruptFocus(state, 'q2')).toBe(false);
-        expect(canInterruptFocus(state, 'q3')).toBe(false);
-        expect(startPoolBlock(state, q2.id, at(9, 2))).toBe(false);
-        expect(startPoolBlock(state, q3.id, at(9, 2))).toBe(false);
-        expect(state.pool.map((b) => b.id)).toContain(q2.id);
-        // Same quadrant interrupts regardless of the small custom weight difference.
-        expect(startPoolBlock(state, q1Higher.id, at(9, 2))).toBe(true);
-        // Pausing does not open a loophole for lower bands.
-        pauseCurrent(state, at(9, 5));
-        expect(canInterruptFocus(state, 'q2')).toBe(false);
-        expect(startPoolBlock(state, q2.id, at(9, 6))).toBe(false);
-        expect(startPoolBlock(state, q3.id, at(9, 6))).toBe(false);
+        expect(canInterruptFocus(state, 'q2')).toBe(true);
+        expect(canInterruptFocus(state, 'q3')).toBe(true);
+        expect(canInterruptFocus(state, 'q4')).toBe(false);
+        expect(startPoolBlock(state, q2.id, at(9, 2))).toBe(true);
+        expect(startPoolBlock(state, q3.id, at(9, 4))).toBe(true);
+        expect(startPoolBlock(state, q1Higher.id, at(9, 6))).toBe(true);
+        expect(startPoolBlock(state, q4.id, at(9, 8))).toBe(false);
+        expect(state.pool.map((b) => b.id)).toContain(q4.id);
         // Breaks are exempt from the quadrant gate.
         const settings = createDefaultSettings();
         expect(insertBreak(state, 'shortBreak', null, settings)).not.toBeNull();
+    });
+
+    it('soft advisories flag non-urgent interrupting urgent and not-important paralleling important', () => {
+        const q1Main = createEmptyState(at(9));
+        addPoolBlock(q1Main, { title: '重要紧急', minutes: 60, quadrant: 'q1' });
+        startPoolBlock(q1Main, q1Main.pool[0].id, at(9));
+        expect(interruptAdvisory(q1Main, 'q2')).toBe(true);
+        expect(interruptAdvisory(q1Main, 'q1')).toBe(false);
+        expect(interruptAdvisory(q1Main, 'q3')).toBe(false);
+        expect(parallelAdvisory(q1Main, 'q3')).toBe(true);
+        expect(parallelAdvisory(q1Main, 'q2')).toBe(false);
+
+        const q2Main = createEmptyState(at(9));
+        addPoolBlock(q2Main, { title: '重要不紧急', minutes: 60, quadrant: 'q2' });
+        startPoolBlock(q2Main, q2Main.pool[0].id, at(9));
+        expect(interruptAdvisory(q2Main, 'q2')).toBe(false);
+        expect(parallelAdvisory(q2Main, 'q3')).toBe(true);
+
+        const q3Main = createEmptyState(at(9));
+        addPoolBlock(q3Main, { title: '紧急不重要', minutes: 60, quadrant: 'q3' });
+        startPoolBlock(q3Main, q3Main.pool[0].id, at(9));
+        expect(interruptAdvisory(q3Main, 'q2')).toBe(true);
+        expect(parallelAdvisory(q3Main, 'q3')).toBe(false);
     });
 
     it('numbers duplicate live titles continuously, starting with the unnumbered predecessor', () => {

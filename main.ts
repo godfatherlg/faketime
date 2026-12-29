@@ -25,6 +25,8 @@ import {
     extendCurrent as engineExtendCurrent,
     handleSuspendGap as engineHandleSuspendGap,
     insertBreak as engineInsertBreak,
+    interruptAdvisory as engineInterruptAdvisory,
+    parallelAdvisory as engineParallelAdvisory,
     movePlanned as engineMovePlanned,
     movePoolItem as engineMovePoolItem,
     pauseCurrent as enginePauseCurrent,
@@ -534,7 +536,9 @@ export default class FakeTimePlugin extends Plugin {
     /** Flash/beep once when the running block passes its planned duration. */
     private checkTimeUp(now: number): void {
         const current = this.state.tower.find((block) => block.status === 'current');
-        if (!current) {
+        // Open-ended blocks (parallel handling, urgent placeholder) have no
+        // planned end, so they must never fire the "time is up" beep.
+        if (!current || current.openEnded) {
             this.lastNotifiedKey = null;
             return;
         }
@@ -867,6 +871,9 @@ export default class FakeTimePlugin extends Plugin {
             new Notice(tt('Cannot add to parallel watch with the current main task'));
             return false;
         }
+        if (engineParallelAdvisory(this.state, watch.quadrant)) {
+            new Notice(tt('Usually not recommended to parallel not-important work with important work'));
+        }
         this.lastNotifiedKey = null;
         await this.commit();
         new Notice(ttf('"{title}" is now in parallel watch; reminds every {minutes} min', {
@@ -1099,7 +1106,10 @@ export default class FakeTimePlugin extends Plugin {
         if (this.confirmOvertimeBeforeStart('pool', id)) return;
         await this.settleInactiveBeforeAction(Date.now());
         const running = this.state.tower.find((block) => block.status === 'current');
+        const incoming = this.state.pool.find((block) => block.id === id);
+        const advise = Boolean(running && running.kind === 'focus' && !incoming?.addictive && engineInterruptAdvisory(this.state, incoming?.quadrant));
         if (engineStartPoolBlock(this.state, id, Date.now())) {
+            if (advise) new Notice(tt('Usually not recommended to interrupt urgent work with non-urgent work'));
             await this.commit();
             if (running && running.kind === 'focus') {
                 new Notice(ttf('Paused "{title}"; its remainder is first on the tower', { title: running.title }));
@@ -1111,7 +1121,10 @@ export default class FakeTimePlugin extends Plugin {
         if (this.confirmOvertimeBeforeStart('tower', id)) return;
         await this.settleInactiveBeforeAction(Date.now());
         const running = this.state.tower.find((block) => block.status === 'current');
+        const incoming = this.state.tower.find((block) => block.id === id);
+        const advise = Boolean(running && running.id !== id && running.kind === 'focus' && !incoming?.addictive && engineInterruptAdvisory(this.state, incoming?.quadrant));
         if (engineStartTowerBlock(this.state, id, Date.now())) {
+            if (advise) new Notice(tt('Usually not recommended to interrupt urgent work with non-urgent work'));
             await this.commit();
             if (running && running.id !== id && running.kind === 'focus') {
                 new Notice(ttf('Paused "{title}"; its remainder is first on the tower', { title: running.title }));
@@ -1216,9 +1229,12 @@ export default class FakeTimePlugin extends Plugin {
             const pending = this.pendingStartAfterOvertime;
             this.pendingStartAfterOvertime = null;
             if (!pending) {
-                if (result.plannedRemainder) new Notice(tt('Paused; the remainder is first on the tower'));
-                else if (wasBreak) new Notice(tt('Break ended'));
-                else new Notice(tt('Current block saved'));
+                new Notice(wasBreak ? tt('Break ended') : tt('Block completed'));
+                if (!wasBreak && this.settings.autoBreakAfterComplete) {
+                    engineInsertBreak(this.state, 'shortBreak', null, this.settings, true);
+                }
+                await this.refreshDayBeforeAutoStart(now);
+                if (this.settings.autoStartNext) engineStartNextPlanned(this.state, Date.now());
             }
             await this.commit();
             if (pending) {
@@ -1260,18 +1276,22 @@ export default class FakeTimePlugin extends Plugin {
             return;
         }
         const wasBreak = currentBlock.kind !== 'focus';
+        // Space / pause is "收起当前块": with >= 1 min left it is a real pause
+        // (remainder queued first); with no remainder left it is a completion,
+        // so run the same follow-up (auto-break / auto-start-next) as Done.
+        const hasRemainder = !wasBreak && !currentBlock.openEnded
+            && currentBlock.plannedSec - currentElapsedSec(currentBlock, now) >= 60;
+        if (!hasRemainder) {
+            await this.completeCurrent();
+            new Notice(wasBreak ? tt('Break ended') : tt('Block completed'));
+            return;
+        }
         const result = enginePauseCurrent(this.state, now);
         if (!result.hadCurrent) {
             new Notice(tt('No running block'));
             return;
         }
-        if (result.plannedRemainder) {
-            new Notice(tt('Paused; the remainder is first on the tower'));
-        } else if (wasBreak) {
-            new Notice(tt('Break ended'));
-        } else {
-            new Notice(tt('Current block saved'));
-        }
+        new Notice(tt('Paused; the remainder is first on the tower'));
         await this.commit();
     }
 

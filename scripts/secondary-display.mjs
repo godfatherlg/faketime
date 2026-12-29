@@ -31,16 +31,13 @@ export const PLACE_ON_SECONDARY_JS = `(async () => {
             const b = win.getBounds();
             const same = Math.abs(b.x - bounds.x) <= 1 && Math.abs(b.y - bounds.y) <= 1
                 && Math.abs(b.width - bounds.width) <= 1 && Math.abs(b.height - bounds.height) <= 1;
+            // Obsidian calls win.show() on its own ready-to-show before the vault
+            // has painted, which is the brief white flash. Keep every window
+            // hidden until REVEAL_WINDOWS_JS runs after the vault has loaded.
+            if (!globalThis.__ftRevealed && win.isVisible()) win.hide();
             if (same && !win.isMaximized()) return;
-            // Hide while relocating so a window created on the primary monitor
-            // never paints there; show again only once on the secondary.
-            const onPrimary = b.x >= primary.bounds.x && b.x < primary.bounds.x + primary.bounds.width
-                && b.y >= primary.bounds.y && b.y < primary.bounds.y + primary.bounds.height;
-            if (onPrimary && win.isVisible()) win.hide();
             if (win.isMaximized()) win.unmaximize();
             win.setBounds(bounds);
-            // Stay hidden until the vault has painted; showing a blank renderer
-            // is what causes the brief white flash on launch.
         } catch { }
     };
     for (const win of electron.BrowserWindow.getAllWindows()) move(win);
@@ -48,6 +45,7 @@ export const PLACE_ON_SECONDARY_JS = `(async () => {
         globalThis.__ftSecondaryHook = true;
         electron.app.on('browser-window-created', (_event, win) => {
             win.hide();
+            win.on('show', () => { if (!globalThis.__ftRevealed) win.hide(); });
             win.once('ready-to-show', () => move(win));
             setTimeout(() => move(win), 600);
         });
@@ -87,6 +85,7 @@ export const DEFAULT_SECONDARY = { x: -1440, y: -944, width: 1440, height: 2560 
 /** Reveal all test-instance windows only after the vault UI has rendered. */
 export const REVEAL_WINDOWS_JS = `(() => {
     const electron = require('electron').remote;
+    globalThis.__ftRevealed = true;
     for (const win of electron.BrowserWindow.getAllWindows()) {
         try { if (!win.isVisible()) win.show(); } catch { }
     }

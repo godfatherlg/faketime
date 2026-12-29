@@ -58,7 +58,8 @@ function parallelIntervalMs(settings: Settings): number {
 
 /** Only urgent tasks (Q1 / Q3) can be hung as parallel watches. */
 export const URGENT_QUADRANTS: Quadrant[] = ['q1', 'q3'];
-const QUADRANT_RANK: Record<Quadrant, number> = { q1: 1, q2: 2, q3: 3, q4: 4 };
+/** Important tasks (Q1 / Q2) are the ones not-important work should avoid paralleling. */
+export const IMPORTANT_QUADRANTS: Quadrant[] = ['q1', 'q2'];
 
 /** Which quadrants may be handled alongside the current main task (all four). */
 export function parallelMainEligible(current: TowerBlock | null | undefined): Quadrant[] {
@@ -68,12 +69,12 @@ export function parallelMainEligible(current: TowerBlock | null | undefined): Qu
 
 export const MAX_PARALLEL_WATCHES = 6;
 
-/** Parallel watches follow the same level guard as interruptions: same or higher rank than the blocker. */
+/** Q1 / Q2 / Q3 may all mutually parallel; Q4 (non-addictive) stays out. */
 export function canAddParallelWatch(state: FtState, quadrant: Quadrant): boolean {
     if (!QUADRANTS.includes(quadrant)) return false;
     if ((state.parallel ?? []).length >= MAX_PARALLEL_WATCHES) return false;
     const blocker = blockingQuadrant(state);
-    if (blocker && QUADRANT_RANK[quadrant] > QUADRANT_RANK[blocker]) return false;
+    if (blocker && quadrant === 'q4' && blocker !== 'q4') return false;
     const current = state.tower.find((block) => block.status === 'current');
     return parallelMainEligible(current).includes(quadrant) || !current;
 }
@@ -90,16 +91,30 @@ export function blockingQuadrant(state: FtState): Quadrant | null {
     return remainder?.quadrant ?? null;
 }
 
-/** Same-or-higher quadrant (by band, ignoring custom weight) may take focus. */
+/** Q1 / Q2 / Q3 may all mutually interrupt; Q4 (non-addictive) only interrupts Q4. */
 export function canInterruptFocus(state: FtState, quadrant: Quadrant | undefined): boolean {
     const blocker = blockingQuadrant(state);
     if (!blocker || !quadrant) return true;
-    return QUADRANT_RANK[quadrant] <= QUADRANT_RANK[blocker];
+    return quadrant !== 'q4' || blocker === 'q4';
 }
 
-/** Q4 addictive blocks ignore the level guard and can always interrupt any main task. */
+/** Q4 addictive blocks ignore the guard and can always interrupt any main task. */
 export function canForceInterrupt(state: FtState, block: { quadrant?: Quadrant; addictive?: boolean }): boolean {
     return Boolean(block.addictive) || canInterruptFocus(state, block.quadrant);
+}
+
+/** Soft advisory: interrupting an urgent task (Q1/Q3) with a non-urgent one (Q2/Q4). */
+export function interruptAdvisory(state: FtState, quadrant: Quadrant | undefined): boolean {
+    const blocker = blockingQuadrant(state);
+    if (!blocker || !quadrant) return false;
+    return !URGENT_QUADRANTS.includes(quadrant) && URGENT_QUADRANTS.includes(blocker);
+}
+
+/** Soft advisory: paralleling an important task (Q1/Q2) with a not-important one (Q3/Q4). */
+export function parallelAdvisory(state: FtState, quadrant: Quadrant | undefined): boolean {
+    const blocker = blockingQuadrant(state);
+    if (!blocker || !quadrant) return false;
+    return !IMPORTANT_QUADRANTS.includes(quadrant) && IMPORTANT_QUADRANTS.includes(blocker);
 }
 
 export type ParallelWatchPhase = 'handling' | 'waiting' | 'due' | 'active';
@@ -497,8 +512,9 @@ export function tickParallelWatches(
             continue;
         }
         if (!wasEligible) {
+            // Becoming eligible again (e.g. after handling a parallel watch)
+            // starts a fresh interval; do not beep immediately.
             watch.pulseRemainingMs = watchIntervalMs;
-            pulseEvents.push(watch);
             continue;
         }
         if (!(watch.pulseRemainingMs > 0) || !Number.isFinite(watch.pulseRemainingMs)) {
@@ -683,18 +699,24 @@ export function compactPresetSeries(state: FtState): void {
     for (const [series, entries] of groups) {
         entries.sort((a, b) => a.order - b.order || a.pos - b.pos);
         const titleByOrigin = new Map<string, string>();
+        const orderByOrigin = new Map<string, number>();
         let primaryIndex = 0;
         for (const entry of entries) {
             const origin = 'continuationOf' in entry.item ? entry.item.continuationOf : undefined;
             if (!origin) {
                 const title = series + toChineseNumeral(++primaryIndex);
                 entry.item.title = title;
+                entry.item.seriesOrder = primaryIndex;
                 titleByOrigin.set(entry.item.id, title);
+                orderByOrigin.set(entry.item.id, primaryIndex);
             }
         }
         for (const entry of entries) {
             const origin = 'continuationOf' in entry.item ? entry.item.continuationOf : undefined;
-            if (origin && titleByOrigin.has(origin)) entry.item.title = titleByOrigin.get(origin)!;
+            if (origin && titleByOrigin.has(origin)) {
+                entry.item.title = titleByOrigin.get(origin)!;
+                entry.item.seriesOrder = orderByOrigin.get(origin)!;
+            }
         }
     }
 
