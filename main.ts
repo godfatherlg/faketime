@@ -268,11 +268,6 @@ export default class FakeTimePlugin extends Plugin {
                 if (!this.unloaded) void this.syncSidebarView();
             });
         }
-        this.registerEvent(this.app.workspace.on('active-leaf-change', (leaf) => {
-            // A hidden sidebar view may have rendered with stale data; refresh it
-            // as soon as it becomes active so preset/settings edits show at once.
-            if (leaf?.view instanceof FakeTimeView) leaf.view.refresh();
-        }));
         this.registerEvent(this.app.workspace.on('layout-change', () => {
             if (this.sidebarLayoutTimer !== null) window.clearTimeout(this.sidebarLayoutTimer);
             this.sidebarLayoutTimer = window.setTimeout(() => {
@@ -991,7 +986,7 @@ export default class FakeTimePlugin extends Plugin {
     }
 
     async instantiatePresetToPool(
-        preset: { id?: string; title: string; minutes: number; quadrant: Quadrant; weight?: number },
+        preset: { id?: string; title: string; minutes: number; quadrant: Quadrant; weight?: number; addictive?: boolean },
         minutesOverride?: number,
     ): Promise<string> {
         const minutes = typeof minutesOverride === 'number' && Number.isFinite(minutesOverride)

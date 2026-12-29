@@ -197,6 +197,7 @@ export class FakeTimeView extends ItemView {
     private lastBreakSignature = '';
     private resizeCompact: boolean | null = null;
     private preservedScrollTop: number | null = null;
+    private preservedRootScrollTop: number | null = null;
     private lastBottomMs = 0;
     private lastDailyRefreshAt = 0;
 
@@ -319,6 +320,11 @@ export class FakeTimeView extends ItemView {
         const { contentEl } = this;
         const prevScrollTop = this.scrollEl ? this.scrollEl.scrollTop : null;
         if (prevScrollTop !== null) this.preservedScrollTop = prevScrollTop;
+        // In the compact sidebar .ft-root (not .ft-tower-scroll) is the actual
+        // scroll container; preserve it across full re-renders so clicking a
+        // preset never snaps the sidebar back to the top/tower.
+        const prevRoot = contentEl.querySelector<HTMLElement>('.ft-root');
+        if (prevRoot && prevRoot.scrollTop > 0) this.preservedRootScrollTop = prevRoot.scrollTop;
         const hadTower = this.towerEl !== null;
         if (this.selectedId && !this.blockExists(this.selectedId)) this.selectedId = null;
         this.cancelTip();
@@ -354,6 +360,9 @@ export class FakeTimeView extends ItemView {
         const root = contentEl.createDiv({ cls: 'ft-root' });
         const compact = contentEl.clientWidth > 0 && contentEl.clientWidth <= 620;
         this.resizeCompact = compact;
+        root.addEventListener('scroll', () => {
+            this.preservedRootScrollTop = root.scrollTop;
+        }, { passive: true });
         this.renderCarryOverBanner(root);
         const body = root.createDiv({ cls: 'ft-body' });
         const svg = body.createSvg('svg', { cls: 'ft-tree-lines' });
@@ -384,6 +393,9 @@ export class FakeTimeView extends ItemView {
         // Restore scroll synchronously: observeLayout's ResizeObserver cancels
         // this.lineFrame on its first callback, so deferring scroll restore into
         // that frame could drop the user's position (apparent jump to the tower).
+        if (compact && this.preservedRootScrollTop !== null) {
+            root.scrollTop = Math.min(this.preservedRootScrollTop, Math.max(0, root.scrollHeight - root.clientHeight));
+        }
         const scrollEl = contentEl.querySelector<HTMLElement>('.ft-tower-scroll');
         if (hadTower && this.preservedScrollTop !== null && scrollEl) {
             this.suppressScroll = true;
@@ -2009,7 +2021,7 @@ export class FakeTimeView extends ItemView {
             this.openAddToTowerMenu(event, quadrant, async () => {
                 const minutes = this.consumePresetOverride(preset);
                 return this.plugin.instantiatePresetToPool(preset, minutes);
-            });
+            }, preset.addictive === true);
         });
         mini.addEventListener('dragstart', (event) => {
             cancelPendingClick();
