@@ -685,6 +685,38 @@ function nextSeriesOrder(state: FtState, series: string): number {
  * touched; archived history from earlier days keeps its recorded titles.
  */
 export function compactPresetSeries(state: FtState): void {
+    // Repair legacy continuations/extra-time blocks created before series
+    // fields were preserved: adopt their parent's presetSeries/seriesOrder so
+    // they stay in the same numbered series instead of drifting into a
+    // separate title group and colliding with an existing number.
+    const live = [...state.tower, ...state.pool];
+    const byChain = new Map<string, { series: string; order: number; id: string }>();
+    const byTitle = new Map<string, { series: string; order: number }>();
+    for (const block of live) {
+        if (!block.presetSeries || typeof block.seriesOrder !== 'number') continue;
+        if (block.chainId && !byChain.has(block.chainId)) {
+            byChain.set(block.chainId, { series: block.presetSeries, order: block.seriesOrder, id: block.id });
+        }
+        if (!byTitle.has(block.title)) byTitle.set(block.title, { series: block.presetSeries, order: block.seriesOrder });
+    }
+    for (const block of live) {
+        if (block.presetSeries || 'remainingMs' in block || ('kind' in block && block.kind !== 'focus')) continue;
+        const chain = block.chainId ? byChain.get(block.chainId) : undefined;
+        if (chain) {
+            block.presetSeries = chain.series;
+            block.seriesOrder = chain.order;
+            if (!('continuationOf' in block && block.continuationOf) && chain.id !== block.id) {
+                (block as TowerBlock).continuationOf = chain.id;
+            }
+            continue;
+        }
+        const title = byTitle.get(block.title);
+        if (title) {
+            block.presetSeries = title.series;
+            block.seriesOrder = title.order;
+        }
+    }
+
     const groups = new Map<string, Array<{ item: PoolBlock | TowerBlock; order: number; pos: number }>>();
     [...state.tower, ...state.pool].forEach((block, pos) => {
         if ('mergedInto' in block && block.mergedInto) return;
@@ -720,6 +752,14 @@ export function compactPresetSeries(state: FtState): void {
         }
     }
 
+    // Never let unseriesed legacy blocks collide with titles owned by a
+    // preset series (e.g. an old "错题三" left over before series migration).
+    const seriesBases = new Set(groups.keys());
+    const seriesTitles = new Set<string>();
+    for (const entries of groups.values()) {
+        for (const entry of entries) seriesTitles.add(entry.item.title);
+    }
+
     // Any live tasks sharing a base title (manual tasks, plan-extra blocks,
     // watches) get the same continuous Chinese-numeral series. An unnumbered
     // predecessor becomes 一 before the newcomer takes 二; continuations keep
@@ -732,7 +772,7 @@ export function compactPresetSeries(state: FtState): void {
         if ('presetSeries' in item && item.presetSeries) return;
         if (!('remainingMs' in item) && 'kind' in item && item.kind !== 'focus') return;
         const base = stripNum(item.title);
-        if (!base.trim() || generic.has(base)) return;
+        if (!base.trim() || generic.has(base) || seriesBases.has(base) || seriesTitles.has(item.title)) return;
         const order = 'seriesOrder' in item && typeof item.seriesOrder === 'number' && Number.isFinite(item.seriesOrder)
             ? item.seriesOrder : pos;
         const list = dupGroups.get(base) ?? [];
@@ -1095,6 +1135,13 @@ export function planExtraBlock(
         ...(isTaskWeight(current.weight) ? { weight: current.weight } : {}),
         sourceId,
         chainId: current.chainId ?? uid('ch'),
+        ...(current.presetSeries
+            ? {
+                presetSeries: current.presetSeries,
+                seriesOrder: current.seriesOrder,
+                continuationOf: current.continuationOf ?? current.id,
+            }
+            : {}),
         ...(current.noteLink ? { noteLink: current.noteLink } : {}),
     };
     planned.unshift(next);

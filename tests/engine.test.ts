@@ -978,7 +978,11 @@ describe('pool reorder, defer and break edge cases', () => {
         const res = planExtraBlock(state, at(9, 25), 10);
         expect(res?.ended.title).toBe('工作一');
         expect(res?.next.title).toBe('工作一');
-        expect(res?.next.presetSeries).toBeUndefined();
+        expect(res?.next.presetSeries).toBe('工作');
+        expect(res?.next.seriesOrder).toBe(1);
+        // A distinct same-name block from the done original still gets the next number.
+        const extra = createSameNamePlannedBlock(state, res!.ended.id);
+        expect(extra?.title).toBe('工作二');
     });
 
     it('extendCurrent stacks repeated +5m clicks instead of resetting to 5m', () => {
@@ -1344,6 +1348,19 @@ describe('daily preset block numbering and compaction', () => {
         expect(state.tower.filter(b => b.presetSeries === '错题').map(b => [b.title, b.seriesOrder])).toEqual([
             ['错题一', 1], ['错题一', 1], ['错题二', 2], ['错题三', 3],
         ]);
+
+        // Legacy extra-time block with no series fields but the same chainId
+        // is repaired into the same numbered series instead of becoming 错题一.
+        state.tower = [
+            { id: 's1', title: '错题一', kind: 'focus', quadrant: 'q1', plannedSec: 600, actualSec: 600, status: 'done', startedAt: 1000, endedAt: 1600, presetSeries: '错题', seriesOrder: 1, chainId: 'ch1' },
+            { id: 's2', title: '错题二', kind: 'focus', quadrant: 'q1', plannedSec: 600, actualSec: 600, status: 'done', startedAt: 1700, endedAt: 2300, presetSeries: '错题', seriesOrder: 2, chainId: 'ch2' },
+            { id: 's3', title: '错题三', kind: 'focus', quadrant: 'q1', plannedSec: 600, actualSec: 600, status: 'done', startedAt: 2400, endedAt: 3000, presetSeries: '错题', seriesOrder: 3, chainId: 'ch3' },
+            { id: 'legacy', title: '错题三', kind: 'focus', quadrant: 'q1', plannedSec: 600, status: 'current', startedAt: 3100, chainId: 'ch3' },
+        ];
+        const fourth = createSameNamePlannedBlock(state, 's3');
+        expect(state.tower.find(b => b.id === 'legacy')?.title).toBe('错题三');
+        expect(state.tower.find(b => b.id === 'legacy')?.seriesOrder).toBe(3);
+        expect(fourth?.title).toBe('错题四');
     });
 
     it('merges short done fragments into the lower neighbour and excludes them from numbering', () => {
@@ -1827,7 +1844,8 @@ describe('five-band weights, daily color exclusion and same-source sync', () => 
         expect(instance.weight).toBe(1);
         delete instance.weight; // legacy instance created before preset had a weight
         expect(effectiveBlockWeight(instance, settings)).toBe(1);
-        expect(weightTintColor(DEFAULT_COLORS.q1, effectiveBlockWeight(instance, settings), 'q1')).toBe('#a50f15');
+        expect(weightTintColor(DEFAULT_COLORS.q1, effectiveBlockWeight(instance, settings), 'q1'))
+            .toBe(sampleStopsOklab(GLOBAL_POSITIVITY_STOPS, 1 - 0.3));
         // Explicit custom weights on a single instance still win.
         instance.weight = 0.85;
         expect(effectiveBlockWeight(instance, settings)).toBe(0.85);
@@ -1888,30 +1906,22 @@ describe('five-band weights, daily color exclusion and same-source sync', () => 
         expect(paused.plannedRemainder).toBeNull();
     });
 
-    it('orders colors on one global positivity spectrum with higher quadrants winning boundaries', () => {
-        const colorAt = (q: Quadrant, w: number) => weightTintColor(DEFAULT_COLORS[q], w, q);
-        for (const q of ['q1', 'q2', 'q3', 'q4'] as const) {
-            const band = TASK_WEIGHT_BANDS[q];
-            let prev = -Infinity;
-            for (let i = 0; i <= 10; i++) {
-                const w = band.min + (band.max - band.min) * (i / 10);
-                const pos = blockPositivity(q, w);
-                expect(pos).toBeGreaterThan(prev);
-                prev = pos;
-            }
-            expect(colorAt(q, band.min)).toBe(sampleStopsOklab(GLOBAL_POSITIVITY_STOPS, blockPositivity(q, band.min)));
-            expect(colorAt(q, band.max)).toBe(DEFAULT_COLORS[q]);
+    it('colors are determined strictly by the displayed weight, independent of quadrant or custom base color', () => {
+        const colorAt = (q: Quadrant, w: number, base = DEFAULT_COLORS[q]) => weightTintColor(base, w, q);
+        const expected = (w: number) => sampleStopsOklab(GLOBAL_POSITIVITY_STOPS, w - 0.3);
+        for (const [w, q1, q2] of [
+            [0.6, 'q2', 'q3'],
+            [0.8, 'q1', 'q2'],
+        ] as const) {
+            expect(colorAt(q1, w)).toBe(expected(w));
+            expect(colorAt(q2, w)).toBe(expected(w));
+            expect(colorAt(q1, w, '#123456')).toBe(expected(w));
         }
-        for (const [upper, lower] of [['q1', 'q2'], ['q2', 'q3'], ['q3', 'q4']] as const) {
-            expect(blockPositivity(upper, TASK_WEIGHT_BANDS[upper].min))
-                .toBeGreaterThan(blockPositivity(lower, TASK_WEIGHT_BANDS[lower].max));
+        for (const [q, w] of [['q1', 1], ['q2', 0.7], ['q3', 0.5], ['q4', 0.1]] as const) {
+            expect(colorAt(q, w)).toBe(expected(w));
         }
-        expect(colorAt('q1', 0.8)).toBe('#fc9272');
-        expect(colorAt('q2', 0.8)).toBe('#f16913');
-        expect(colorAt('q2', 0.6)).toBe('#fdd0a2');
-        expect(colorAt('q3', 0.6)).toBe('#c994c7');
-        expect(colorAt('q3', 0.4)).toBe('#d4b9da');
-        expect(colorAt('q4', 0.2)).toBe('#9ecae1');
+        expect(expected(0.2)).toBe('#9ecae1');
+        expect(expected(-0.3)).toBe('#08519c');
     });
 
     it('Q1/Q2/Q3 can all mutually interrupt while non-addictive Q4 stays blocked', () => {

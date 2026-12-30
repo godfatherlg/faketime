@@ -160,25 +160,12 @@ export function sampleStopsOklab(stops: ReadonlyArray<{ pos: number; hex: string
  * quadrant is always strictly at least as positive as the lower one.
  * A user-customized quadrant color pulls the resulting shade toward that hue.
  */
-export function weightTintColor(baseColor: string, weight: number, quadrant?: Quadrant, daily = DEFAULT_DAILY_SCORE): string {
+export function weightTintColor(_baseColor: string, weight: number, quadrant?: Quadrant, daily = DEFAULT_DAILY_SCORE): string {
+    // Strictly driven by the displayed weight number: same weight => same
+    // color in every quadrant, with no quadrant nudge or custom-hue mixing.
     if (quadrant) {
-        const band = TASK_WEIGHT_BANDS[quadrant];
-        const w = Number.isFinite(weight) ? weight : band.default;
-        const pos = blockPositivity(quadrant, Math.min(band.max, Math.max(band.min, w)), daily);
-        const sampled = sampleStopsOklab(GLOBAL_POSITIVITY_STOPS, pos);
-        const custom = /^#?([0-9a-f]{6})$/i.exec(baseColor);
-        if (custom && baseColor.toLowerCase() !== DEFAULT_COLORS[quadrant].toLowerCase()) {
-            const local = Math.min(1, Math.max(0, (w - band.min) / (band.max - band.min)));
-            const customLab = rgbToOklab(parseHexColor(baseColor) ?? [217, 217, 217]);
-            const sampledLab = rgbToOklab(parseHexColor(sampled) ?? [217, 217, 217]);
-            const mix = 0.35 + 0.45 * local;
-            return oklabToHex([
-                sampledLab[0] + (customLab[0] - sampledLab[0]) * mix,
-                sampledLab[1] + (customLab[1] - sampledLab[1]) * mix,
-                sampledLab[2] + (customLab[2] - sampledLab[2]) * mix,
-            ]);
-        }
-        return sampled;
+        const w = Number.isFinite(weight) ? weight : TASK_WEIGHT_BANDS[quadrant].default;
+        return sampleStopsOklab(GLOBAL_POSITIVITY_STOPS, w - daily);
     }
     return sampleStopsOklab(GLOBAL_POSITIVITY_STOPS, Math.min(1, Math.max(0, Number.isFinite(weight) ? weight : 0)));
 }

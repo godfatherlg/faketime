@@ -610,6 +610,9 @@ export class PlanExtraTimeModal extends Modal {
                     text.inputEl.min = '1';
                     text.inputEl.max = String(this.overtimeInfo?.maxMinutes ?? 1440);
                     text.inputEl.step = '1';
+                    // Default to the block's planned minutes; the user can keep it
+                    // or pick the actual elapsed time with the quick-fill buttons.
+                    text.setValue(String(plannedMin));
                     text.inputEl.autocomplete = 'off';
                     this.oldMinutesInput = text.inputEl;
                 });
@@ -627,7 +630,7 @@ export class PlanExtraTimeModal extends Modal {
                 text.inputEl.min = '1';
                 text.inputEl.max = '1440';
                 text.inputEl.step = '1';
-                text.inputEl.placeholder = String(this.plugin.settings.defaultFocusMin);
+                text.setValue(String(this.plugin.settings.defaultFocusMin));
                 text.inputEl.autocomplete = 'off';
                 this.minutesInput = text.inputEl;
                 text.inputEl.addEventListener('keydown', (event) => {
@@ -719,6 +722,9 @@ export class OvertimeRecordModal extends Modal {
                 text.inputEl.min = '1';
                 text.inputEl.max = String(info.maxMinutes);
                 text.inputEl.step = '1';
+                // Default to the block's planned minutes (e.g. 7 for a 7-min
+                // preset); the user can switch to actual elapsed time if needed.
+                text.setValue(String(plannedMin));
                 text.inputEl.autocomplete = 'off';
                 this.minutesInput = text.inputEl;
                 text.inputEl.addEventListener('keydown', (event) => {
@@ -848,7 +854,7 @@ export class PresetTempTimeModal extends Modal {
                 text.inputEl.min = '1';
                 text.inputEl.max = '1440';
                 text.inputEl.step = '1';
-                text.inputEl.placeholder = String(preset.minutes);
+                text.setValue(String(preset.minutes));
                 text.inputEl.autocomplete = 'off';
                 this.minutesInput = text.inputEl;
                 text.inputEl.addEventListener('keydown', (event) => {

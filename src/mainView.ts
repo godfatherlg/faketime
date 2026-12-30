@@ -198,6 +198,8 @@ export class FakeTimeView extends ItemView {
     private resizeCompact: boolean | null = null;
     private preservedScrollTop: number | null = null;
     private preservedRootScrollTop: number | null = null;
+    private preservedSideScrollTop: number | null = null;
+    private scrollSideToTop = false;
     private lastBottomMs = 0;
     private lastDailyRefreshAt = 0;
 
@@ -325,6 +327,8 @@ export class FakeTimeView extends ItemView {
         // preset never snaps the sidebar back to the top/tower.
         const prevRoot = contentEl.querySelector<HTMLElement>('.ft-root');
         if (prevRoot && prevRoot.scrollTop > 0) this.preservedRootScrollTop = prevRoot.scrollTop;
+        const prevSide = contentEl.querySelector<HTMLElement>('.ft-side-compact');
+        if (prevSide) this.preservedSideScrollTop = prevSide.scrollTop;
         const hadTower = this.towerEl !== null;
         if (this.selectedId && !this.blockExists(this.selectedId)) this.selectedId = null;
         this.cancelTip();
@@ -395,6 +399,18 @@ export class FakeTimeView extends ItemView {
         // that frame could drop the user's position (apparent jump to the tower).
         if (compact && this.preservedRootScrollTop !== null) {
             root.scrollTop = Math.min(this.preservedRootScrollTop, Math.max(0, root.scrollHeight - root.clientHeight));
+        }
+        const newSide = contentEl.querySelector<HTMLElement>('.ft-side-compact');
+        if (newSide) {
+            // Adding a preset keeps the user's place in the reserve area;
+            // explicitly starting a task scrolls the bottom section to top.
+            newSide.scrollTop = this.scrollSideToTop
+                ? 0
+                : Math.min(this.preservedSideScrollTop ?? 0, Math.max(0, newSide.scrollHeight - newSide.clientHeight));
+            newSide.addEventListener('scroll', () => {
+                this.preservedSideScrollTop = newSide.scrollTop;
+            }, { passive: true });
+            this.scrollSideToTop = false;
         }
         const scrollEl = contentEl.querySelector<HTMLElement>('.ft-tower-scroll');
         if (hadTower && this.preservedScrollTop !== null && scrollEl) {
@@ -1921,6 +1937,11 @@ export class FakeTimeView extends ItemView {
         ).open();
     }
 
+    /** Explicit start (right-click "start now") brings the bottom section back to top on the next render. */
+    private scrollSideToTopOnNextRender(): void {
+        this.scrollSideToTop = true;
+    }
+
     private async addPresetWithOverride(preset: PresetBlock, quadrant: Quadrant): Promise<void> {
         const minutes = this.consumePresetOverride(preset);
         await this.plugin.addPresetBlock(preset, quadrant, minutes);
@@ -1972,7 +1993,7 @@ export class FakeTimeView extends ItemView {
             menu.addItem((item) => {
                 item.setTitle(hasCurrent ? tt('Start now (interrupt current)') : tt('Add and start now'));
                 item.setIcon('play');
-                item.onClick(() => { void getPoolId().then((id) => { if (id) void this.plugin.startPoolBlock(id); }); });
+                item.onClick(() => { void getPoolId().then((id) => { if (id) { this.scrollSideToTopOnNextRender(); void this.plugin.startPoolBlock(id); } }); });
             });
         }
 
@@ -2116,6 +2137,7 @@ export class FakeTimeView extends ItemView {
         startBtn.disabled = !canForceInterrupt(this.plugin.state, block);
         startBtn.addEventListener('click', (event) => {
             event.stopPropagation();
+            this.scrollSideToTopOnNextRender();
             void this.plugin.startPoolBlock(block.id);
         });
         const sameQuadrant = this.plugin.state.pool.filter((item) => item.quadrant === block.quadrant);
@@ -3421,7 +3443,7 @@ export class FakeTimeView extends ItemView {
             }
             if (!isBreak) {
                 lines.push(ttf('Weight {weight}', { weight: effectiveBlockWeight(liveBlock, settings).toFixed(2) }));
-                const score = ((liveBlock.actualSec ?? 0) / 60) * (settings.scores[quadrantOf(liveBlock)] ?? 0);
+                const score = ((liveBlock.actualSec ?? 0) / 60) * effectiveBlockWeight(liveBlock, settings);
                 lines.push(ttf('Score contribution +{score}', { score: score.toFixed(1) }));
             }
         } else if (liveBlock.status === 'current' && schedule.current) {
@@ -3433,7 +3455,7 @@ export class FakeTimeView extends ItemView {
             }
             if (!isBreak) {
                 lines.push(ttf('Weight {weight}', { weight: effectiveBlockWeight(liveBlock, settings).toFixed(2) }));
-                const score = (liveBlock.plannedSec / 60) * (settings.scores[quadrantOf(liveBlock)] ?? 0);
+                const score = (liveBlock.plannedSec / 60) * effectiveBlockWeight(liveBlock, settings);
                 lines.push(ttf('Potential score +{score}', { score: score.toFixed(1) }));
             }
         } else {
@@ -3452,7 +3474,7 @@ export class FakeTimeView extends ItemView {
             }
             if (!isBreak) {
                 lines.push(ttf('Weight {weight}', { weight: effectiveBlockWeight(liveBlock, settings).toFixed(2) }));
-                const score = (liveBlock.plannedSec / 60) * (settings.scores[quadrantOf(liveBlock)] ?? 0);
+                const score = (liveBlock.plannedSec / 60) * effectiveBlockWeight(liveBlock, settings);
                 lines.push(ttf('Potential score +{score}', { score: score.toFixed(1) }));
             }
         }
