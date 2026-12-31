@@ -51,6 +51,10 @@ export class FakeTimeSettingTab extends PluginSettingTab {
     getSettingDefinitions(): SettingDefinitionItem[] {
         return [
             {
+                name: tt('Why negative events are not recorded'),
+                desc: tt('It is not recommended to record negative events. To encourage a positive action, show that someone in similar circumstances has done it — or that you yourself have done it before — and let what is already accomplished build momentum. To stop an unwanted action, redirect attention to another positive activity instead of tracking the unwanted one. Recording negative events only reinforces attention on them, so this plugin does not provide a separate negative-event tracker.'),
+            },
+            {
                 type: 'group',
                 heading: tt('Breaks'),
                 items: [

@@ -10,6 +10,7 @@ import {
     type PresetBlock,
     type Quadrant,
     type Settings,
+    type TodoItem,
     type TowerBlock,
 } from './types';
 import {
@@ -140,7 +141,6 @@ function normalizePreset(raw: unknown, usedIds: Set<string>): PresetBlock | null
     if (isTaskWeight(raw.weight)) {
         preset.weight = normalizeQuadrantWeight(raw.weight, quadrant);
     }
-    if (raw.addictive === true && quadrant === 'q4') preset.addictive = true;
     return preset;
 }
 
@@ -298,7 +298,6 @@ function normalizePoolBlock(raw: unknown, usedIds: Set<string>): PoolBlock | nul
         block.presetSeries = raw.presetSeries.trim().slice(0, 100);
         block.seriesOrder = typeof raw.seriesOrder === 'number' && Number.isFinite(raw.seriesOrder) ? raw.seriesOrder : 0;
     }
-    if (raw.addictive === true && block.quadrant === 'q4') block.addictive = true;
     return block;
 }
 
@@ -352,7 +351,6 @@ function normalizeTowerBlock(raw: unknown, usedIds: Set<string>, forceDone = fal
     if (typeof raw.mergedInto === 'string' && raw.mergedInto.trim()) {
         block.mergedInto = raw.mergedInto.trim().slice(0, 120);
     }
-    if (raw.addictive === true && block.quadrant === 'q4') block.addictive = true;
     if (status === 'done') {
         block.actualSec = Math.max(0, clampNumber(raw.actualSec, 0, 0, 48 * 3600));
         block.startedAt = typeof raw.startedAt === 'number' && Number.isFinite(raw.startedAt) ? raw.startedAt : undefined;
@@ -533,6 +531,15 @@ export function normalizeState(raw: unknown, now: number, settings: Settings = c
             ? Math.min(now, raw.lastActiveAt)
             : undefined,
         carryOver: normalizeCarryOver(raw.carryOver, usedIds),
+        todos: Array.isArray(raw.todos)
+            ? raw.todos.map((item) => {
+                if (typeof item === 'string') return { text: item.trim().slice(0, 500), done: false };
+                if (isRecord(item) && typeof item.text === 'string') {
+                    return { text: item.text.trim().slice(0, 500), done: item.done === true };
+                }
+                return null;
+            }).filter((item): item is TodoItem => item !== null && item.text.length > 0).slice(0, 200)
+            : [],
     };
     compactPresetSeries(state);
     for (const preset of settings.presets) adoptPresetSource(state, preset.id, preset.title);

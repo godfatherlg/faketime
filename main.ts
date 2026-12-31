@@ -60,7 +60,7 @@ import {
 } from './src/engine';
 import { isBackupData, normalizePluginData, normalizeSettings } from './src/storage';
 import { contrastTextColor, currentElapsedSec, dateKey, elapsedDaySec, overtimeDurationInfo, summarizeDoneBlocks } from './src/timing';
-import type { BlockKind, FtState, ParallelWatch, PluginData, PoolBlock, Quadrant, Settings, TowerBlock } from './src/types';
+import type { BlockKind, FtState, ParallelWatch, PluginData, PoolBlock, Quadrant, Settings, TodoItem, TowerBlock } from './src/types';
 import { isChinese, tt, ttf } from './src/i18n';
 import { FakeTimeView, MAIN_VIEW_TYPE } from './src/mainView';
 import { STATS_VIEW_TYPE, StatsView } from './src/statsView';
@@ -406,7 +406,7 @@ export default class FakeTimePlugin extends Plugin {
         await this.enqueueSaveData(cloneData(this.buildData()));
     }
 
-    private async commit(options: { undo?: boolean } = {}): Promise<void> {
+    private async commit(options: { undo?: boolean; sideOnly?: boolean } = {}): Promise<void> {
         engineCompactPresetSeries(this.state);
         engineNormalizeMergedShortBlocks(this.state, this.settings);
         engineCompactPresetSeries(this.state);
@@ -421,7 +421,8 @@ export default class FakeTimePlugin extends Plugin {
         }
         this.lastSerializedState = json;
         this.updateStatusChip();
-        this.refreshViews();
+        if (options.sideOnly) this.refreshSideViews();
+        else this.refreshViews();
         try {
             await this.persist();
         } catch {
@@ -653,6 +654,12 @@ export default class FakeTimePlugin extends Plugin {
         }
     }
 
+    private refreshSideViews(): void {
+        for (const leaf of this.app.workspace.getLeavesOfType(MAIN_VIEW_TYPE)) {
+            if (leaf.view instanceof FakeTimeView) leaf.view.refreshCompactSideOnly();
+        }
+    }
+
     private isMainAreaLeaf(leaf: WorkspaceLeaf): boolean {
         return leaf.getRoot() === this.app.workspace.rootSplit;
     }
@@ -859,7 +866,7 @@ export default class FakeTimePlugin extends Plugin {
         }
     }
 
-    async addPoolBlock(input: { title: string; minutes: number; quadrant: Quadrant; noteLink?: string; weight?: number; addictive?: boolean }): Promise<PoolBlock> {
+    async addPoolBlock(input: { title: string; minutes: number; quadrant: Quadrant; noteLink?: string; weight?: number }): Promise<PoolBlock> {
         const block = engineAddPoolBlock(this.state, input);
         await this.commit();
         return block;
@@ -968,7 +975,7 @@ export default class FakeTimePlugin extends Plugin {
     }
 
     async addPresetBlock(
-        preset: { title: string; minutes: number; quadrant: Quadrant; addictive?: boolean },
+        preset: { title: string; minutes: number; quadrant: Quadrant },
         quadrant?: Quadrant,
         minutesOverride?: number,
     ): Promise<void> {
@@ -976,11 +983,11 @@ export default class FakeTimePlugin extends Plugin {
             ? Math.min(1440, Math.max(1, Math.round(minutesOverride)))
             : preset.minutes;
         engineAddPresetInstanceToPool(this.state, { ...preset, minutes }, quadrant);
-        await this.commit();
+        await this.commit({ sideOnly: true });
     }
 
     async addPresetToTower(
-        preset: { title: string; minutes: number; quadrant: Quadrant; addictive?: boolean },
+        preset: { title: string; minutes: number; quadrant: Quadrant },
         position?: number,
         minutesOverride?: number,
     ): Promise<void> {
@@ -993,7 +1000,7 @@ export default class FakeTimePlugin extends Plugin {
     }
 
     async instantiatePresetToPool(
-        preset: { id?: string; title: string; minutes: number; quadrant: Quadrant; weight?: number; addictive?: boolean },
+        preset: { id?: string; title: string; minutes: number; quadrant: Quadrant; weight?: number },
         minutesOverride?: number,
     ): Promise<string> {
         const minutes = typeof minutesOverride === 'number' && Number.isFinite(minutesOverride)
@@ -1011,7 +1018,7 @@ export default class FakeTimePlugin extends Plugin {
         }
     }
 
-    async updatePoolBlock(id: string, patch: { title?: string; minutes?: number; quadrant?: Quadrant; noteLink?: string; weight?: number; addictive?: boolean }): Promise<void> {
+    async updatePoolBlock(id: string, patch: { title?: string; minutes?: number; quadrant?: Quadrant; noteLink?: string; weight?: number }): Promise<void> {
         const sourceId = this.state.pool.find((block) => block.id === id)?.sourceId;
         engineUpdatePoolBlock(this.state, id, patch);
         if (patch.weight !== undefined) this.syncPresetSource(sourceId, patch.weight);
@@ -1107,7 +1114,7 @@ export default class FakeTimePlugin extends Plugin {
         await this.settleInactiveBeforeAction(Date.now());
         const running = this.state.tower.find((block) => block.status === 'current');
         const incoming = this.state.pool.find((block) => block.id === id);
-        const advise = Boolean(running && running.kind === 'focus' && !incoming?.addictive && engineInterruptAdvisory(this.state, incoming?.quadrant));
+        const advise = Boolean(running && running.kind === 'focus' && engineInterruptAdvisory(this.state, incoming?.quadrant));
         if (engineStartPoolBlock(this.state, id, Date.now())) {
             if (advise) new Notice(tt('Usually not recommended to interrupt urgent work with non-urgent work'));
             await this.commit();
@@ -1122,7 +1129,7 @@ export default class FakeTimePlugin extends Plugin {
         await this.settleInactiveBeforeAction(Date.now());
         const running = this.state.tower.find((block) => block.status === 'current');
         const incoming = this.state.tower.find((block) => block.id === id);
-        const advise = Boolean(running && running.id !== id && running.kind === 'focus' && !incoming?.addictive && engineInterruptAdvisory(this.state, incoming?.quadrant));
+        const advise = Boolean(running && running.id !== id && running.kind === 'focus' && engineInterruptAdvisory(this.state, incoming?.quadrant));
         if (engineStartTowerBlock(this.state, id, Date.now())) {
             if (advise) new Notice(tt('Usually not recommended to interrupt urgent work with non-urgent work'));
             await this.commit();
@@ -1539,6 +1546,11 @@ export default class FakeTimePlugin extends Plugin {
         });
     }
 
+    async updateTodos(todos: TodoItem[]): Promise<void> {
+        this.state.todos = todos;
+        await this.commit({ sideOnly: true });
+    }
+
     async createSameNameBlock(blockId: string): Promise<void> {
         const created = engineCreateSameNamePlannedBlock(this.state, blockId);
         if (!created) return;
@@ -1651,14 +1663,14 @@ export default class FakeTimePlugin extends Plugin {
         if ('sidebarView' in patch) await this.syncSidebarView();
     }
 
-    async addPreset(title: string, minutes: number, quadrant: Quadrant = 'q2', weight?: number, addictive?: boolean): Promise<void> {
-        engineAddPreset(this.settings, title, minutes, quadrant, weight, addictive);
+    async addPreset(title: string, minutes: number, quadrant: Quadrant = 'q2', weight?: number): Promise<void> {
+        engineAddPreset(this.settings, title, minutes, quadrant, weight);
         await this.commit();
     }
 
     async updatePreset(
         id: string,
-        patch: { title?: string; minutes?: number; quadrant?: Quadrant; weight?: number; addictive?: boolean },
+        patch: { title?: string; minutes?: number; quadrant?: Quadrant; weight?: number },
     ): Promise<void> {
         const previous = this.settings.presets.find((preset) => preset.id === id);
         const oldTitle = previous?.title;
@@ -1674,7 +1686,6 @@ export default class FakeTimePlugin extends Plugin {
             updated?.title,
             updated && oldMinutes !== updated.minutes ? updated.minutes : undefined,
             updated?.quadrant,
-            updated?.addictive,
         );
         if (patch.weight !== undefined) enginePropagateSourceWeight(this.state, sourceId, patch.weight);
         await this.commit();

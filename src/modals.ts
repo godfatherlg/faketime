@@ -3,7 +3,7 @@ import type FakeTimePlugin from '../main';
 import { QUADRANTS, type Quadrant } from './types';
 import { tt, ttf, quadrantLabel } from './i18n';
 import { TASK_WEIGHT_BANDS, formatClock, formatShortDuration, isTaskWeight, overtimeDurationInfo, weightInQuadrantBand, type OvertimeDurationInfo } from './timing';
-import { canForceInterrupt } from './engine';
+import { canInterruptFocus } from './engine';
 
 export type AddBlockMode = 'add' | 'edit-pool' | 'edit-planned' | 'edit-done';
 
@@ -31,8 +31,6 @@ export class AddBlockModal extends Modal {
     private weightSetting: Setting | null = null;
     private quadrantSelectEl: HTMLSelectElement | null = null;
     private saveAsPreset = false;
-    private addictive = false;
-    private addictiveSetting: Setting | null = null;
     private minutesDirty = false;
     private submitting = false;
     private focusTimer: number | null = null;
@@ -59,7 +57,6 @@ export class AddBlockModal extends Modal {
                 this.minutes = Number((pool.remainingSec / 60).toFixed(2));
                 this.quadrant = pool.quadrant;
                 this.noteLink = pool.noteLink ?? '';
-                this.addictive = pool.addictive === true;
                 if (weightInQuadrantBand(pool.weight, pool.quadrant)) this.weight = pool.weight!;
             } else if (tower) {
                 this.title = tower.title;
@@ -74,7 +71,6 @@ export class AddBlockModal extends Modal {
                     this.doneDaily = false;
                 }
                 this.noteLink = tower.noteLink ?? '';
-                this.addictive = tower.addictive === true;
             }
         }
         if (options.mode === 'add' || !this.quadrant) this.weight = plugin.settings.scores[this.quadrant] ?? 0.7;
@@ -112,8 +108,6 @@ export class AddBlockModal extends Modal {
                     this.minutes = preset.minutes;
                     this.minutesDirty = true;
                     this.quadrant = preset.quadrant;
-                    this.addictive = preset.addictive === true;
-                    this.addictiveSetting?.settingEl.style.setProperty('display', preset.quadrant === 'q4' ? '' : 'none');
                     this.weight = preset.weight ?? (this.plugin.settings.scores[preset.quadrant] ?? TASK_WEIGHT_BANDS[preset.quadrant].default);
                     const select = contentEl.querySelector<HTMLSelectElement>('.faketime-quadrant-select');
                     if (select) select.value = preset.quadrant;
@@ -186,7 +180,6 @@ export class AddBlockModal extends Modal {
                         this.quadrant = value as Quadrant;
                         this.weight = this.plugin.settings.scores[this.quadrant] ?? TASK_WEIGHT_BANDS[this.quadrant].default;
                         if (this.weightInput) this.weightInput.removeAttribute('disabled');
-                        this.addictiveSetting?.settingEl.style.setProperty('display', this.quadrant === 'q4' ? '' : 'none');
                         this.syncWeightBand();
                     }
                 });
@@ -209,15 +202,6 @@ export class AddBlockModal extends Modal {
                 text.inputEl.addEventListener('keydown', onEnter);
             });
         this.syncWeightBand();
-
-        this.addictiveSetting = new Setting(contentEl)
-            .setName(tt('Addictive block (Q4)'))
-            .setDesc(tt('Forces an interruption of any running task, runs as a normal timed block, then automatically resumes the interrupted task. Never runs in parallel.'))
-            .addToggle((toggle) => {
-                toggle.setValue(this.addictive);
-                toggle.onChange((value) => { this.addictive = value; });
-            });
-        this.addictiveSetting.settingEl.style.setProperty('display', this.quadrant === 'q4' ? '' : 'none');
 
         if (this.options.mode === 'add') {
             new Setting(contentEl)
@@ -245,7 +229,7 @@ export class AddBlockModal extends Modal {
             .setButtonText(tt('Cancel'))
             .onClick(() => this.close()));
         if (this.options.mode === 'add') {
-            const canStart = canForceInterrupt(this.plugin.state, { quadrant: this.quadrant, addictive: this.addictive });
+            const canStart = canInterruptFocus(this.plugin.state, this.quadrant);
             if (this.options.startNowDefault) {
                 buttonRow.addButton((button) => button
                     .setButtonText(tt('Add & start now'))
@@ -364,10 +348,9 @@ export class AddBlockModal extends Modal {
                     minutes: clamped,
                     quadrant: this.quadrant,
                     weight,
-                    addictive: this.quadrant === 'q4' && this.addictive,
                     ...(this.noteLink.trim() ? { noteLink: this.noteLink.trim() } : {}),
                 });
-                if (this.saveAsPreset) await this.plugin.addPreset(title, Math.round(clamped), this.quadrant, weight, this.quadrant === 'q4' && this.addictive);
+                if (this.saveAsPreset) await this.plugin.addPreset(title, Math.round(clamped), this.quadrant, weight);
                 if (startNow) await this.plugin.startPoolBlock(added.id);
             } else if (this.options.mode === 'edit-pool' && this.options.targetId) {
                 await this.plugin.updatePoolBlock(this.options.targetId, {
@@ -375,7 +358,6 @@ export class AddBlockModal extends Modal {
                     ...(includeMinutes ? { minutes: clamped } : {}),
                     quadrant: this.quadrant,
                     weight,
-                    addictive: this.quadrant === 'q4' && this.addictive,
                     noteLink: this.noteLink.trim(),
                 });
             } else if (this.options.mode === 'edit-planned' && this.options.targetId) {
@@ -1199,7 +1181,6 @@ export class PresetModal extends Modal {
     private newMinutesEl!: HTMLInputElement;
     private newQuadrantEl!: HTMLSelectElement;
     private newWeightEl!: HTMLInputElement;
-    private newAddictiveEl!: HTMLInputElement;
     private errorEl!: HTMLElement;
     private adding = false;
 
@@ -1253,25 +1234,12 @@ export class PresetModal extends Modal {
             this.newWeightEl.min = String(band.min);
             this.newWeightEl.max = String(band.max);
         };
-        const addictiveWrap = form.createSpan({ cls: 'faketime-preset-addictive-wrap' });
-        this.newAddictiveEl = addictiveWrap.createEl('input', {
-            cls: 'faketime-preset-new-addictive',
-            attr: { type: 'checkbox', 'aria-label': tt('Addictive block (Q4)') },
-        });
-        addictiveWrap.createSpan({ cls: 'faketime-preset-addictive-label', text: tt('Addictive (Q4)') });
-        const syncNewAddictive = (): void => {
-            const visible = this.newQuadrantEl.value === 'q4';
-            this.newAddictiveEl.toggleAttribute('disabled', !visible);
-            addictiveWrap.toggleClass('is-hidden', !visible);
-        };
         this.newQuadrantEl.addEventListener('change', () => {
             const q = this.newQuadrantEl.value as Quadrant;
             this.newWeightEl.value = String(this.plugin.settings.scores[q] ?? TASK_WEIGHT_BANDS[q].default);
             syncNewWeightBand();
-            syncNewAddictive();
         });
         syncNewWeightBand();
-        syncNewAddictive();
         const addButton = form.createEl('button', { cls: 'mod-cta', text: tt('Add preset') });
         addButton.addEventListener('click', () => { void this.addNew(); });
         for (const input of [this.newTitleEl, this.newMinutesEl, this.newWeightEl]) {
@@ -1318,19 +1286,6 @@ export class PresetModal extends Modal {
                 quadrantSelect.createEl('option', { value: quadrant, text: quadrantLabel(quadrant) });
             }
             quadrantSelect.value = preset.quadrant;
-            const addictiveWrap = row.createSpan({ cls: 'faketime-preset-addictive-wrap' });
-            const addictiveBox = addictiveWrap.createEl('input', {
-                cls: 'faketime-preset-addictive',
-                attr: { type: 'checkbox', 'aria-label': tt('Addictive block (Q4)') },
-            });
-            addictiveBox.checked = preset.addictive === true;
-            addictiveWrap.createSpan({ cls: 'faketime-preset-addictive-label', text: tt('Addictive') });
-            const syncRowAddictive = (): void => {
-                const visible = quadrantSelect.value === 'q4';
-                addictiveBox.disabled = !visible;
-                addictiveWrap.toggleClass('is-hidden', !visible);
-            };
-            syncRowAddictive();
             const weightInput = row.createEl('input', {
                 cls: 'faketime-preset-weight',
                 attr: { type: 'number', min: '0', max: '1', step: '0.01', value: String(preset.weight ?? this.plugin.settings.scores[preset.quadrant] ?? 0.5), 'aria-label': tt('Weight (0–1)') },
@@ -1361,7 +1316,6 @@ export class PresetModal extends Modal {
                     minutes: Math.min(1440, Math.round(minutes)),
                     quadrant: targetQuadrant,
                     weight,
-                    addictive: targetQuadrant === 'q4' && addictiveBox.checked,
                 });
             };
             titleInput.addEventListener('change', () => { void saveChange(); });
@@ -1369,11 +1323,9 @@ export class PresetModal extends Modal {
             quadrantSelect.addEventListener('change', () => {
                 const q = quadrantSelect.value as Quadrant;
                 weightInput.value = String(this.plugin.settings.scores[q] ?? 0.5);
-                syncRowAddictive();
                 void saveChange();
             });
             weightInput.addEventListener('change', () => { void saveChange(); });
-            addictiveBox.addEventListener('change', () => { void saveChange(); });
             const deleteButton = row.createEl('button', {
                 cls: 'faketime-preset-delete',
                 text: tt('Delete'),
@@ -1409,7 +1361,7 @@ export class PresetModal extends Modal {
         const weight = Math.round(rawWeight * 100) / 100;
         this.adding = true;
         try {
-            await this.plugin.addPreset(title, Math.min(1440, Math.round(minutes)), quadrant, weight, quadrant === 'q4' && this.newAddictiveEl.checked);
+            await this.plugin.addPreset(title, Math.min(1440, Math.round(minutes)), quadrant, weight);
             this.newTitleEl.value = '';
             this.errorEl.setText('');
             this.renderList();

@@ -1,6 +1,6 @@
 import { ItemView, Menu, Notice, WorkspaceLeaf, setIcon } from 'obsidian';
 import type FakeTimePlugin from '../main';
-import { MAX_PARALLEL_WATCHES, breakReminderState, canAddParallelWatch, canForceInterrupt, canInterruptFocus, immediateBreakEligibility, isMergedShortBlock, parallelWatchView, toChineseNumeral, type BreakEligibility } from './engine';
+import { MAX_PARALLEL_WATCHES, breakReminderState, canAddParallelWatch, canInterruptFocus, immediateBreakEligibility, isMergedShortBlock, parallelWatchView, toChineseNumeral, type BreakEligibility } from './engine';
 import {
     QUADRANTS,
     type ParallelWatch,
@@ -8,6 +8,7 @@ import {
     type PresetBlock,
     type Quadrant,
     type Settings,
+    type TodoItem,
     type TowerBlock,
 } from './types';
 import {
@@ -82,6 +83,7 @@ interface LiveRefs {
     prevNav: HTMLButtonElement | null;
     nextNav: HTMLButtonElement | null;
     undoBtn: HTMLButtonElement | null;
+    todoBtn: HTMLButtonElement | null;
     blocks: Map<string, BlockRefs>;
 }
 
@@ -106,6 +108,7 @@ function emptyLive(): LiveRefs {
         prevNav: null,
         nextNav: null,
         undoBtn: null,
+        todoBtn: null,
         blocks: new Map(),
     };
 }
@@ -200,6 +203,8 @@ export class FakeTimeView extends ItemView {
     private preservedRootScrollTop: number | null = null;
     private preservedSideScrollTop: number | null = null;
     private scrollSideToTop = false;
+    private sideScrollResetTimer: number | null = null;
+    private todoOpen = false;
     private lastBottomMs = 0;
     private lastDailyRefreshAt = 0;
 
@@ -239,6 +244,8 @@ export class FakeTimeView extends ItemView {
         this.treeLineFrame = null;
         if (this.flashTimer !== null) this.win().clearTimeout(this.flashTimer);
         this.flashTimer = null;
+        if (this.sideScrollResetTimer !== null) this.win().clearTimeout(this.sideScrollResetTimer);
+        this.sideScrollResetTimer = null;
         this.resizeObserver?.disconnect();
         this.resizeObserver = null;
         this.cancelTip();
@@ -251,6 +258,43 @@ export class FakeTimeView extends ItemView {
     /** Called by the plugin after any state change or settings edit. */
     refresh(): void {
         this.render();
+    }
+
+    /** Refresh only the compact bottom section so the tower DOM never moves when adding to the pool. */
+    refreshCompactSideOnly(): void {
+        const side = this.contentEl.querySelector<HTMLElement>('.ft-side-compact');
+        if (!side || this.contentEl.clientWidth > 620) {
+            this.render();
+            return;
+        }
+        const scrollTop = this.scrollSideToTop ? 0 : side.scrollTop;
+        this.scrollSideToTop = false;
+        this.preservedSideScrollTop = scrollTop;
+        const settings = this.plugin.settings;
+        const schedule = computeSchedule(this.plugin.state.tower, Date.now());
+        side.empty();
+        this.renderCompactQuickRow(side, settings);
+        for (const q of ['q1', 'q2', 'q3', 'q4'] as const) {
+            this.renderQuadrant(side, q, schedule, settings);
+        }
+        side.scrollTop = scrollTop;
+        this.scheduleSideScrollReset(side);
+        this.updateLive();
+    }
+
+    /** Return the bottom section to top after 5 minutes of scrolled idle time (parallel tasks live at the top). */
+    private scheduleSideScrollReset(side: HTMLElement): void {
+        if (this.sideScrollResetTimer !== null) {
+            this.win().clearTimeout(this.sideScrollResetTimer);
+            this.sideScrollResetTimer = null;
+        }
+        if (side.scrollTop <= 0) return;
+        this.sideScrollResetTimer = this.win().setTimeout(() => {
+            this.sideScrollResetTimer = null;
+            if (!side.isConnected) return;
+            side.scrollTop = 0;
+            this.preservedSideScrollTop = 0;
+        }, 5 * 60 * 1000);
     }
 
     /** Flash the running block when its planned time is up. */
@@ -409,7 +453,9 @@ export class FakeTimeView extends ItemView {
                 : Math.min(this.preservedSideScrollTop ?? 0, Math.max(0, newSide.scrollHeight - newSide.clientHeight));
             newSide.addEventListener('scroll', () => {
                 this.preservedSideScrollTop = newSide.scrollTop;
+                this.scheduleSideScrollReset(newSide);
             }, { passive: true });
+            this.scheduleSideScrollReset(newSide);
             this.scrollSideToTop = false;
         }
         const scrollEl = contentEl.querySelector<HTMLElement>('.ft-tower-scroll');
@@ -460,10 +506,9 @@ export class FakeTimeView extends ItemView {
         if (ended) new UrgentClassifyModal(this.app, this.plugin, ended.id, true).open();
     }
 
-    private parallelUnavailableTip(block: { quadrant?: Quadrant; addictive?: boolean }): string {
-        if (block.addictive) return tt('Addictive blocks always interrupt and cannot run in parallel');
+    private parallelUnavailableTip(_block?: { quadrant?: Quadrant }): string {
         if ((this.plugin.state.parallel ?? []).length >= MAX_PARALLEL_WATCHES) return tt('Parallel watch limit reached');
-        return tt('Parallel requires the same or a higher level than the current task');
+        return tt('Parallel requires Q1 / Q2 / Q3 alongside a Q1 / Q2 / Q3 main task');
     }
 
     private parallelStatusText(watch: ParallelWatch, view: ReturnType<typeof parallelWatchView>): string {
@@ -1516,6 +1561,91 @@ export class FakeTimeView extends ItemView {
             this.userScrolled = false;
             this.scrollToNow(true);
         });
+        const todoBtn = nav.createEl('button', {
+            cls: 'ft-icon-btn ft-btn-todo',
+            attr: { 'data-tip': tt('To-do list') },
+        });
+        setIcon(todoBtn, 'list-checks');
+        setAccessibleName(todoBtn, tt('To-do list'));
+        todoBtn.addEventListener('click', () => {
+            this.todoOpen = !this.todoOpen;
+            this.syncTodoOverlay();
+        });
+        this.live.todoBtn = todoBtn;
+    }
+
+    private syncTodoOverlay(): void {
+        const column = this.contentEl.querySelector<HTMLElement>('.ft-tower-column');
+        const btn = this.live.todoBtn;
+        btn?.toggleClass('is-active', this.todoOpen);
+        if (!column) return;
+        const existing = column.querySelector<HTMLElement>('.ft-todo-overlay');
+        if (!this.todoOpen) {
+            existing?.remove();
+            return;
+        }
+        const overlay = existing ?? column.createDiv({ cls: 'ft-todo-overlay' });
+        this.renderTodoOverlay(overlay);
+    }
+
+    private renderTodoOverlay(overlay: HTMLElement): void {
+        overlay.empty();
+        const header = overlay.createDiv({ cls: 'ft-todo-header' });
+        header.createSpan({ cls: 'ft-todo-title', text: tt('To-do list') });
+        const close = header.createEl('button', {
+            cls: 'ft-icon-btn ft-todo-close',
+            attr: { 'data-tip': tt('Close to-do list'), 'aria-label': tt('Close to-do list') },
+        });
+        setIcon(close, 'x');
+        close.addEventListener('click', () => {
+            this.todoOpen = false;
+            this.syncTodoOverlay();
+        });
+
+        const list = overlay.createDiv({ cls: 'ft-todo-list' });
+        const todos = this.plugin.state.todos ?? [];
+        const renderItem = (item: TodoItem): void => {
+            const row = list.createDiv({ cls: `ft-todo-row${item.done ? ' is-done' : ''}` });
+            const tip = item.done ? tt('Unmark to-do') : tt('Complete to-do');
+            const check = row.createEl('button', {
+                cls: `ft-todo-check${item.done ? ' is-checked' : ''}`,
+                attr: { 'aria-label': tip, 'data-tip': tip },
+            });
+            if (item.done) setIcon(check, 'check');
+            check.addEventListener('click', () => {
+                const next: TodoItem[] = (this.plugin.state.todos ?? []).map((entry) =>
+                    entry === item ? { text: entry.text, done: !entry.done } : entry);
+                void this.plugin.updateTodos(next);
+                this.renderTodoOverlay(overlay);
+            });
+            row.createSpan({ cls: 'ft-todo-text', text: item.text });
+        };
+        // Unfinished items first in written order (earliest at top), completed below.
+        todos.filter((item) => !item.done).forEach(renderItem);
+
+        const newRow = list.createDiv({ cls: 'ft-todo-row is-new' });
+        const input = newRow.createEl('input', {
+            cls: 'ft-todo-input',
+            attr: { type: 'text', placeholder: tt('Click to add a to-do') },
+        });
+        newRow.addEventListener('click', () => input.focus());
+        input.addEventListener('keydown', (event) => {
+            if (event.key === 'Enter') {
+                event.preventDefault();
+                const text = input.value.trim();
+                if (!text) return;
+                const next: TodoItem[] = [...(this.plugin.state.todos ?? []), { text, done: false }];
+                void this.plugin.updateTodos(next);
+                this.renderTodoOverlay(overlay);
+                overlay.querySelector<HTMLInputElement>('.ft-todo-input')?.focus();
+            } else if (event.key === 'Escape') {
+                event.preventDefault();
+                this.todoOpen = false;
+                this.syncTodoOverlay();
+            }
+        });
+
+        todos.filter((item) => item.done).forEach(renderItem);
     }
 
     private renderUrgentButton(container: HTMLElement): void {
@@ -1957,11 +2087,10 @@ export class FakeTimeView extends ItemView {
         event: MouseEvent,
         quadrant: Quadrant,
         getPoolId: () => Promise<string | null>,
-        addictive = false,
     ): void {
         const state = this.plugin.state;
         const hasCurrent = state.tower.some((block) => block.status === 'current');
-        const parallelEligible = !addictive && canAddParallelWatch(state, quadrant);
+        const parallelEligible = canAddParallelWatch(state, quadrant);
         const menu = new Menu();
 
         menu.addItem((item) => {
@@ -1989,7 +2118,7 @@ export class FakeTimeView extends ItemView {
             });
         }
 
-        if (addictive || canInterruptFocus(state, quadrant)) {
+        if (canInterruptFocus(state, quadrant)) {
             menu.addItem((item) => {
                 item.setTitle(hasCurrent ? tt('Start now (interrupt current)') : tt('Add and start now'));
                 item.setIcon('play');
@@ -2017,8 +2146,7 @@ export class FakeTimeView extends ItemView {
         const override = this.presetOverrides.get(preset.id);
         if (override) mini.addClass('is-temp-time');
         mini.createSpan({ cls: 'ft-shelf-title', text: preset.title });
-        if (preset.addictive) mini.createSpan({ cls: 'ft-addictive-tag', text: tt('Addictive') });
-        mini.createSpan({
+                mini.createSpan({
             cls: 'ft-shelf-mins',
             text: override ? ttf('{minutes}m temp', { minutes: override.minutes }) : `${preset.minutes}m`,
         });
@@ -2054,7 +2182,7 @@ export class FakeTimeView extends ItemView {
             this.openAddToTowerMenu(event, quadrant, async () => {
                 const minutes = this.consumePresetOverride(preset);
                 return this.plugin.instantiatePresetToPool(preset, minutes);
-            }, preset.addictive === true);
+            });
         });
         mini.addEventListener('dragstart', (event) => {
             cancelPendingClick();
@@ -2099,8 +2227,7 @@ export class FakeTimeView extends ItemView {
 
         const top = card.createDiv({ cls: 'ft-pool-card-top' });
         top.createSpan({ cls: 'ft-pool-title', text: block.title === 'Untitled' ? tt('Untitled') : block.title });
-        if (block.addictive) top.createSpan({ cls: 'ft-addictive-tag', text: tt('Addictive') });
-        const minutes = Math.max(1, Math.round(block.remainingSec / 60));
+                const minutes = Math.max(1, Math.round(block.remainingSec / 60));
         top.createSpan({ cls: 'ft-pool-minutes', text: ttf('{minutes} min', { minutes }) });
         if (block.noteLink) {
             this.iconButton(top, 'ft-pool-link', 'link-2', ttf('Open linked note: {link}', { link: block.noteLink }), () => {
@@ -2134,7 +2261,7 @@ export class FakeTimeView extends ItemView {
             text: tt('Start now'),
             attr: { 'data-tip': tt('Start now (pauses current; its remainder goes first on the tower)') },
         });
-        startBtn.disabled = !canForceInterrupt(this.plugin.state, block);
+        startBtn.disabled = !canInterruptFocus(this.plugin.state, block?.quadrant);
         startBtn.addEventListener('click', (event) => {
             event.stopPropagation();
             this.scrollSideToTopOnNextRender();
@@ -2157,7 +2284,7 @@ export class FakeTimeView extends ItemView {
         this.iconButton(actions, 'ft-pool-edit', 'pencil', tt('Edit'), () => {
             new AddBlockModal(this.app, this.plugin, { mode: 'edit-pool', targetId: block.id }).open();
         });
-        const parallelEligible = !block.addictive && canAddParallelWatch(this.plugin.state, block.quadrant);
+        const parallelEligible = canAddParallelWatch(this.plugin.state, block.quadrant);
         const parallelBtn = this.iconButton(
             actions,
             'ft-pool-parallel',
@@ -2177,7 +2304,7 @@ export class FakeTimeView extends ItemView {
             if ((event.target as HTMLElement | null)?.closest('button')) return;
             event.preventDefault();
             event.stopPropagation();
-            this.openAddToTowerMenu(event, block.quadrant, async () => block.id, block.addictive);
+            this.openAddToTowerMenu(event, block.quadrant, async () => block.id);
         });
         card.addEventListener('dragstart', (event) => {
             this.dragState = { kind: 'pool', id: block.id };
@@ -2242,6 +2369,7 @@ export class FakeTimeView extends ItemView {
         this.renderHeader(column, schedule, summary, settings, true);
         const navRail = column.createDiv({ cls: 'ft-tower-nav-rail' });
         this.renderTowerNav(navRail);
+        this.syncTodoOverlay();
 
         const dayStartMs = startOfLocalDay(now);
         const dayEndMs = nextLocalMidnight(now);
@@ -2719,8 +2847,7 @@ export class FakeTimeView extends ItemView {
         const displayTitle = `${blockLabel(block)}${watchSuffix}`;
         const titleEl = titleWrap.createSpan({ cls: 'ft-block-title', text: displayTitle });
         titleEl.setAttr('title', displayTitle);
-        if (block.addictive) titleWrap.createSpan({ cls: 'ft-addictive-tag', text: tt('Addictive') });
-
+        
         let timerEl: HTMLElement | undefined;
         let timeEl: HTMLElement | undefined;
         let metaEl: HTMLElement | undefined;
@@ -2877,13 +3004,13 @@ export class FakeTimeView extends ItemView {
             const startBtn = this.iconButton(actions, 'ft-block-start', 'play', tt('Start (pauses current; its remainder goes first on the tower)'), () => {
                 void this.plugin.startTowerBlock(block.id);
             });
-            startBtn.disabled = !canForceInterrupt(this.plugin.state, block);
+            startBtn.disabled = !canInterruptFocus(this.plugin.state, block?.quadrant);
             this.iconButton(actions, 'ft-block-edit', 'pencil', isBreak ? tt('Break duration') : tt('Edit'), () => {
                 if (isBreak) new EditBreakModal(this.app, this.plugin, block.id).open();
                 else new AddBlockModal(this.app, this.plugin, { mode: 'edit-planned', targetId: block.id }).open();
             });
             if (!isBreak) {
-                const eligible = !block.addictive && canAddParallelWatch(this.plugin.state, block.quadrant ?? 'q1');
+                const eligible = canAddParallelWatch(this.plugin.state, block.quadrant ?? 'q1');
                 const parallelBtn = this.iconButton(
                     actions,
                     'ft-block-parallel',
@@ -3194,7 +3321,7 @@ export class FakeTimeView extends ItemView {
                 const detailStart = this.iconButton(actions, 'ft-detail-start', 'play', tt('Start'), () => {
                     void this.plugin.startTowerBlock(block.id);
                 });
-                detailStart.disabled = !canForceInterrupt(this.plugin.state, block);
+                detailStart.disabled = !canInterruptFocus(this.plugin.state, block?.quadrant);
                 this.iconButton(actions, 'ft-detail-edit', 'pencil', isBreak ? tt('Break duration') : tt('Edit'), () => {
                     if (isBreak) new EditBreakModal(this.app, this.plugin, block.id).open();
                     else new AddBlockModal(this.app, this.plugin, { mode: 'edit-planned', targetId: block.id }).open();

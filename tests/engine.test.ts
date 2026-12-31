@@ -60,7 +60,6 @@ import {
     canInterruptFocus,
     interruptAdvisory,
     parallelAdvisory,
-    canForceInterrupt,
     toChineseNumeral,
     updatePoolBlock,
     updatePlannedBlock,
@@ -162,7 +161,7 @@ describe('tower and pool flow', () => {
         const b = addPoolBlock(state, { title: 'B', minutes: 20, quadrant: 'q1' });
         startPoolBlock(state, b.id, at(9, 5));
         const aRemainder = state.tower.find((block) => block.title === 'A' && block.status === 'planned')!;
-        // Non-addictive Q4 cannot interrupt the Q1 task currently running.
+        // Q4 cannot interrupt the Q1 task currently running.
         expect(startTowerBlock(state, aRemainder.id, at(9, 15))).toBe(false);
         completeCurrent(state, at(9, 15));
         expect(startTowerBlock(state, aRemainder.id, at(9, 15))).toBe(true);
@@ -528,6 +527,14 @@ describe('day history and stats', () => {
         expect(bars[6].mixedColor).not.toBeNull();
         expect(bars[0].score).toBe(0);
         expect(bars[0].mixedColor).toBeNull();
+    });
+
+    it('clears the temporary to-do list on daily rollover', () => {
+        const settings = createDefaultSettings();
+        const state = createEmptyState(Date.parse('2026-12-23T10:00:00'));
+        state.todos = [{ text: '买牛奶', done: false }, { text: '整理错题', done: false }];
+        expect(archiveIfNeeded(state, settings, Date.parse('2026-12-24T00:10:00'))).toBe(true);
+        expect(state.todos).toEqual([]);
     });
 
     it('does not roll over within the same day', () => {
@@ -1548,7 +1555,7 @@ describe('parallel watch (Q2/Q3 hung on eligible Q1/Q3 main) and completed edits
         return state;
     };
 
-    it('Q1/Q2/Q3 can all parallel mutually; non-addictive Q4 stays blocked', () => {
+    it('Q1/Q2/Q3 can all parallel mutually; Q4 stays blocked', () => {
         const settings = createDefaultSettings();
         expect(settings.parallelIntervalMin).toBe(10);
         expect(settings.parallelReminderSound).toBe(true);
@@ -1924,7 +1931,7 @@ describe('five-band weights, daily color exclusion and same-source sync', () => 
         expect(expected(-0.3)).toBe('#08519c');
     });
 
-    it('Q1/Q2/Q3 can all mutually interrupt while non-addictive Q4 stays blocked', () => {
+    it('Q1/Q2/Q3 can all mutually interrupt while Q4 stays blocked', () => {
         const state = createEmptyState(at(9));
         const q1 = addPoolBlock(state, { title: '重要紧急', minutes: 30, quadrant: 'q1', weight: 0.81 });
         startPoolBlock(state, q1.id, at(9));
@@ -2116,34 +2123,27 @@ describe('five-band weights, daily color exclusion and same-source sync', () => 
         expect(archiveState.history[0].score).toBe(before);
     });
 
-    it('Q4 addictive blocks force interruption of any main task, never parallel, and leave a left-channel remainder', () => {
+    it('Q4 has no force-interrupt or parallel channel against Q1/Q2/Q3', () => {
         const settings = createDefaultSettings();
         const state = createEmptyState(at(9));
         const main = addPoolBlock(state, { title: '重要', minutes: 30, quadrant: 'q1' });
         startPoolBlock(state, main.id, at(9));
-        const smoke = addPoolBlock(state, { title: '抽烟', minutes: 6, quadrant: 'q4', addictive: true });
+        const smoke = addPoolBlock(state, { title: '负性事件', minutes: 6, quadrant: 'q4' });
         expect(canInterruptFocus(state, 'q4')).toBe(false);
-        expect(canForceInterrupt(state, smoke)).toBe(true);
         expect(canAddParallelWatch(state, 'q4')).toBe(false);
         expect(addPoolToParallelWatch(state, smoke.id, settings)).toBeNull();
-        expect(startPoolBlock(state, smoke.id, at(9, 5))).toBe(true);
-        const current = state.tower.find((b) => b.status === 'current')!;
-        expect(current.title).toBe('抽烟');
-        expect(current.addictive).toBe(true);
-        const remainder = state.tower.find((b) => b.status === 'planned' && b.continuationOf === main.id);
-        expect(remainder?.title).toBe('重要');
+        expect(startPoolBlock(state, smoke.id, at(9, 5))).toBe(false);
+        expect(state.tower.find((b) => b.status === 'current')?.title).toBe('重要');
     });
 
-    it('preset quadrant and addictive changes sync existing same-source pool cards immediately', () => {
+    it('preset quadrant and minutes changes sync existing same-source pool cards immediately', () => {
         const settings = createDefaultSettings();
         const state = createEmptyState(at(9));
-        const preset = addPreset(settings, '抽烟', 5, 'q4', undefined, true);
-        const card = addPresetInstanceToPool(state, preset);
-        expect(card.addictive).toBe(true);
+        const preset = addPreset(settings, '负性事件', 5, 'q4');
+        addPresetInstanceToPool(state, preset);
         updatePreset(settings, preset.id, { minutes: 6, quadrant: 'q2' });
-        syncPresetSourceFields(state, `preset:${preset.id}`, '抽烟', '抽烟', 6, 'q2', false);
+        syncPresetSourceFields(state, `preset:${preset.id}`, '负性事件', '负性事件', 6, 'q2');
         expect(state.pool[0].quadrant).toBe('q2');
         expect(state.pool[0].remainingSec).toBe(360);
-        expect(state.pool[0].addictive).toBeUndefined();
     });
 });
