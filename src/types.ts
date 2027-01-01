@@ -197,10 +197,6 @@ export interface Settings {
     notifyVolume: number;
     /** Reminder sound tone preset. */
     notifyTone: 'bright' | 'soft';
-    /** Keep the running block / now line centred while time passes. */
-    autoFollowNow: boolean;
-    /** Minimum minutes between automatic re-centering moves. */
-    autoFollowIntervalMin: number;
     /** Clock timeline vertical scale. */
     timelineScale: 'compact' | 'standard' | 'roomy';
     /** Insert a short break automatically when a focus block completes. */

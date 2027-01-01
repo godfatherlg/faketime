@@ -189,8 +189,6 @@ export class FakeTimeView extends ItemView {
     private gapPreviewEl: HTMLElement | null = null;
     private suppressScroll = false;
     private userScrolled = false;
-    private lastManualScrollAt = 0;
-    private lastAutoCenterAt = 0;
     private detailStructureKey = '';
     private detailTextEl: HTMLElement | null = null;
     private poolDrop: { quadrant: Quadrant; beforeId: string | null } | null = null;
@@ -205,6 +203,8 @@ export class FakeTimeView extends ItemView {
     private scrollSideToTop = false;
     private sideScrollResetTimer: number | null = null;
     private todoOpen = false;
+    /** Visual now-line/tower geometry is frozen at the last centering; timers still use real time. */
+    private frozenNowMs: number | null = null;
     private lastBottomMs = 0;
     private lastDailyRefreshAt = 0;
 
@@ -349,8 +349,14 @@ export class FakeTimeView extends ItemView {
         if (force) this.userScrolled = false;
         const scroll = this.scrollEl;
         if (!scroll || (this.userScrolled && !force)) return;
-        this.lastAutoCenterAt = Date.now();
-        const nowY = this.timeToY(Date.now());
+        this.frozenNowMs = Date.now();
+        const nowY = this.timeToY(this.frozenNowMs);
+        const topStr = `${Math.round(nowY)}px`;
+        if (this.live.nowLine && this.live.nowLine.style.top !== topStr) {
+            this.live.nowLine.setCssStyles({ top: topStr });
+            this.scheduleTreeLines();
+        }
+        this.live.nowLabel?.setText(formatClock(this.frozenNowMs));
         // Keep "now" near the bottom (90% down) so the tower mainly shows the future.
         const target = Math.max(0, nowY - scroll.clientHeight * 0.9);
         if (Math.abs(scroll.scrollTop - target) < 0.5) return;
@@ -469,9 +475,9 @@ export class FakeTimeView extends ItemView {
             this.lineFrame = null;
             this.fitTowerText();
             this.drawTreeLines();
-            if (!hadTower) {
-                this.scrollToNow(true);
-            }
+            // Center once on open / full re-render, then freeze visual geometry
+            // until focus or an empty-tower click brings us back to now again.
+            this.scrollToNow(true);
         });
     }
 
@@ -1551,16 +1557,6 @@ export class FakeTimeView extends ItemView {
         this.live.prevNav = prevBtn;
         this.live.nextNav = nextBtn;
         nextBtn.addEventListener('click', () => this.jumpPlanned('next'));
-        const nowBtn = nav.createEl('button', {
-            cls: 'ft-icon-btn ft-btn-now',
-            attr: { 'data-tip': tt('Back to now') },
-        });
-        setIcon(nowBtn, 'crosshair');
-        setAccessibleName(nowBtn, tt('Back to now'));
-        nowBtn.addEventListener('click', () => {
-            this.userScrolled = false;
-            this.scrollToNow(true);
-        });
         const todoBtn = nav.createEl('button', {
             cls: 'ft-icon-btn ft-btn-todo',
             attr: { 'data-tip': tt('To-do list') },
@@ -2397,9 +2393,26 @@ export class FakeTimeView extends ItemView {
         const towerBody = column.createDiv({ cls: 'ft-tower-body' });
         const scroll = towerBody.createDiv({ cls: 'ft-tower-scroll' });
         this.scrollEl = scroll;
+        // Keyboard focus arriving at the tower container centers once; focus on
+        // child blocks does not re-trigger, so tabbing inside stays put.
+        scroll.setAttr('tabindex', '0');
+        scroll.addEventListener('focusin', (event) => {
+            if (event.target !== scroll) return;
+            this.userScrolled = false;
+            this.scrollToNow(true);
+        });
         const tower = scroll.createDiv({ cls: 'ft-tower' });
         this.towerEl = tower;
         tower.setCssStyles({ height: `${Math.round(totalHeight)}px` });
+        // Left-clicking empty tower space brings the now line back once,
+        // without interfering with block selection, buttons or right-click actions.
+        tower.addEventListener('click', (event) => {
+            if (event.button !== 0) return;
+            const target = event.target as HTMLElement | null;
+            if (target?.closest('.ft-block, button, input, a, .ft-watch-rail, .ft-parallel-strip, .ft-todo-overlay')) return;
+            this.userScrolled = false;
+            this.scrollToNow(true);
+        });
         tower.addEventListener('contextmenu', (event) => {
             const target = event.target as HTMLElement | null;
             if (target?.closest('.ft-block')) return;
@@ -2561,14 +2574,12 @@ export class FakeTimeView extends ItemView {
         scroll.addEventListener('scroll', () => {
             if (!this.suppressScroll) {
                 this.userScrolled = true;
-                this.lastManualScrollAt = Date.now();
                 this.preservedScrollTop = scroll.scrollTop;
             }
             this.scheduleTreeLines();
         });
         scroll.addEventListener('wheel', () => {
             this.userScrolled = true;
-            this.lastManualScrollAt = Date.now();
         }, { passive: true });
     }
 
@@ -2596,7 +2607,6 @@ export class FakeTimeView extends ItemView {
                 .sort((a, b) => a.center - b.center)[0];
         if (!target) return;
         this.userScrolled = true;
-        this.lastManualScrollAt = Date.now();
         scroll.scrollTo({
             top: Math.max(0, target.center - scroll.clientHeight / 2),
             behavior: 'smooth',
@@ -3100,8 +3110,10 @@ export class FakeTimeView extends ItemView {
         const state = this.plugin.state;
         const settings = this.plugin.settings;
         const now = Date.now();
-        this.timelineNowMs = now;
-        const schedule = computeSchedule(state.tower, now);
+        const visualNow = this.frozenNowMs ?? now;
+        this.timelineNowMs = visualNow;
+        const schedule = computeSchedule(state.tower, visualNow);
+        const liveSchedule = computeSchedule(state.tower, now);
         const summary = summarizeDoneBlocks(state.tower, settings, elapsedDaySec(now));
 
         if (this.live.summaryDone) {
@@ -3121,7 +3133,7 @@ export class FakeTimeView extends ItemView {
             ? ttf('Estimated finish {time}', { time: formatClock(schedule.finishAt) })
             : tt('No reserved time yet');
         if (this.live.summaryFinish) this.live.summaryFinish.setText(finishText);
-        const overtimeNow = (schedule.current && !schedule.current.block.openEnded ? schedule.current.overtimeSec : 0) > 0;
+        const overtimeNow = (liveSchedule.current && !liveSchedule.current.block.openEnded ? liveSchedule.current.overtimeSec : 0) > 0;
         this.live.overtimeActions?.toggleClass('is-visible', overtimeNow);
         this.live.overtimeActions?.parentElement?.toggleClass('is-overtime', overtimeNow);
         if (this.live.flag) {
@@ -3131,23 +3143,23 @@ export class FakeTimeView extends ItemView {
         }
 
         if (this.live.nowLine) {
-            const topStr = `${Math.round(this.timeToY(now))}px`;
+            const topStr = `${Math.round(this.timeToY(visualNow))}px`;
             if (this.live.nowLine.style.top !== topStr) {
                 this.live.nowLine.setCssStyles({ top: topStr });
                 this.scheduleTreeLines();
             }
         }
         // Compact clock pill lives in the left hour gutter, never over block titles.
-        this.live.nowLabel?.setText(formatClock(now));
-        const dailyRefreshMs = Math.max(1, settings.autoFollowIntervalMin || 5) * 60000;
-        if (now - this.lastDailyRefreshAt >= dailyRefreshMs) {
-            this.lastDailyRefreshAt = now;
-            this.refreshDailyBlocksLive(schedule, settings, now);
+        this.live.nowLabel?.setText(formatClock(visualNow));
+        const dailyRefreshMs = 5 * 60000;
+        if (visualNow - this.lastDailyRefreshAt >= dailyRefreshMs) {
+            this.lastDailyRefreshAt = visualNow;
+            this.refreshDailyBlocksLive(schedule, settings, visualNow);
         } else {
-            this.syncLastDailyBrickToNow(now);
+            this.syncLastDailyBrickToNow(visualNow);
         }
 
-        this.renderCurrentBlockState(schedule);
+        this.renderCurrentBlockState(liveSchedule);
         this.updateParallelStripLive();
         if (this.towerEl) this.renderChainGroups(this.towerEl, schedule, settings, this.towerGeometry(this.towerEl.clientWidth || 600));
 
@@ -3181,13 +3193,6 @@ export class FakeTimeView extends ItemView {
         if (this.live.undoBtn) this.live.undoBtn.disabled = !this.plugin.canUndo();
         this.refreshBreakButtons();
 
-        if (settings.autoFollowNow) {
-            const intervalMs = Math.max(1, settings.autoFollowIntervalMin || 5) * 60000;
-            const sinceManual = now - this.lastManualScrollAt;
-            if (now - this.lastAutoCenterAt >= intervalMs && sinceManual >= intervalMs) {
-                this.scrollToNow(true);
-            }
-        }
     }
 
     private buildBlockDetailText(block: TowerBlock, schedule: Schedule, settings: Settings): string[] {

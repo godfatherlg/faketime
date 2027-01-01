@@ -19,7 +19,6 @@ const NUMBER_LIMITS: Record<string, { min: number; max: number }> = {
     longBreakEvery: { min: 2, max: 8 },
     defaultFocusMin: { min: 1, max: 1440 },
     statsDays: { min: 1, max: 30 },
-    autoFollowIntervalMin: { min: 1, max: 120 },
     notifyVolume: { min: 0, max: 100 },
     parallelIntervalMin: { min: 1, max: 240 },
     minRecordMin: { min: 0, max: 60 },
@@ -31,7 +30,6 @@ const BOOLEAN_KEYS = new Set([
     'breakReminderEnabled',
     'notifyOnFlash',
     'notifyOnSound',
-    'autoFollowNow',
     'autoBreakAfterComplete',
     'sidebarView',
     'journalAutoSave',
@@ -290,23 +288,6 @@ export class FakeTimeSettingTab extends PluginSettingTab {
                 heading: tt('Behavior'),
                 items: [
                     {
-                        name: tt('Keep the now line centered automatically'),
-                        desc: tt('When off, routine changes never move your scroll position. When on, manual scrolling pauses auto-centering for one interval.'),
-                        control: { type: 'toggle', key: 'autoFollowNow' },
-                    },
-                    {
-                        name: tt('Auto-center interval (minutes)'),
-                        desc: tt('Automatically re-center the now line after this many minutes without manual scrolling; use the center button to jump back immediately.'),
-                        control: {
-                            type: 'number',
-                            key: 'autoFollowIntervalMin',
-                            min: 1,
-                            max: 120,
-                            step: 1,
-                            disabled: () => !this.plugin.settings.autoFollowNow,
-                        },
-                    },
-                    {
                         name: tt('Timeline density'),
                         desc: tt('Vertical scale of the clock timeline (compact = 2 px/min, standard = 4, roomy = 6).'),
                         control: {
@@ -458,7 +439,7 @@ export class FakeTimeSettingTab extends PluginSettingTab {
         }
         if (settings[key] === next) return;
         await this.plugin.updateSettings({ [key]: next });
-        if (key === 'breakCooldownEnabled' || key === 'breakReminderEnabled' || key === 'autoFollowNow') this.refreshDomState();
+        if (key === 'breakCooldownEnabled' || key === 'breakReminderEnabled') this.refreshDomState();
     }
 
     private async restoreDefaultColors(): Promise<void> {

@@ -51,8 +51,6 @@ export function createDefaultSettings(): Settings {
         notifyOnSound: false,
         notifyVolume: 60,
         notifyTone: 'bright',
-        autoFollowNow: true,
-        autoFollowIntervalMin: 5,
         timelineScale: 'standard',
         autoBreakAfterComplete: false,
         autoStartNext: true,
@@ -243,8 +241,6 @@ export function normalizeSettings(raw: unknown): Settings {
         notifyOnSound: raw.notifyOnSound === true,
         notifyVolume: Math.round(clampNumber(raw.notifyVolume, defaults.notifyVolume, 0, 100)),
         notifyTone: raw.notifyTone === 'soft' ? 'soft' : 'bright',
-        autoFollowNow: raw.autoFollowNow !== false,
-        autoFollowIntervalMin: Math.round(clampNumber(raw.autoFollowIntervalMin, defaults.autoFollowIntervalMin, 1, 120)),
         timelineScale: raw.timelineScale === 'compact' || raw.timelineScale === 'roomy'
             ? raw.timelineScale
             : 'standard',

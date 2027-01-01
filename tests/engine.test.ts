@@ -672,8 +672,6 @@ describe('storage normalization', () => {
         expect(data.settings.notifyOnSound).toBe(false);
         expect(data.settings.notifyVolume).toBe(60);
         expect(data.settings.notifyTone).toBe('bright');
-        expect(data.settings.autoFollowNow).toBe(true);
-        expect(data.settings.autoFollowIntervalMin).toBe(5);
         expect(data.settings.timelineScale).toBe('standard');
         expect(data.settings.autoBreakAfterComplete).toBe(false);
         expect(data.settings.sidebarView).toBe(false);
@@ -687,8 +685,6 @@ describe('storage normalization', () => {
                 notifyOnSound: true,
                 notifyVolume: 150,
                 notifyTone: 'soft',
-                autoFollowNow: false,
-                autoFollowIntervalMin: 500,
                 timelineScale: 'roomy',
                 autoBreakAfterComplete: true,
                 sidebarView: true,
@@ -700,8 +696,6 @@ describe('storage normalization', () => {
         expect(normalized.settings.notifyOnSound).toBe(true);
         expect(normalized.settings.notifyVolume).toBe(100);
         expect(normalized.settings.notifyTone).toBe('soft');
-        expect(normalized.settings.autoFollowNow).toBe(false);
-        expect(normalized.settings.autoFollowIntervalMin).toBe(120);
         expect(normalized.settings.timelineScale).toBe('roomy');
         expect(normalized.settings.autoBreakAfterComplete).toBe(true);
         expect(normalized.settings.sidebarView).toBe(true);
